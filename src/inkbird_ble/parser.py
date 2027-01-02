@@ -315,46 +315,54 @@ class IDT34cBSettings:
         """Update from an ff02 report; return True if it was a settings report."""
         if len(data) < IDT_34C_B_REPORT.size:
             return False
-        opcode, value = data[0], data[1]
-        if opcode in (IDT_34C_B_CMD_SET_UNIT, IDT_34C_B_CMD_GET_UNIT):
-            self.display_unit = {
-                IDT_34C_B_UNIT_CELSIUS: Units.TEMP_CELSIUS,
-                IDT_34C_B_UNIT_FAHRENHEIT: Units.TEMP_FAHRENHEIT,
-            }.get(value)
-        elif opcode in (IDT_34C_B_CMD_SET_SOUND, IDT_34C_B_CMD_GET_SOUND):
-            self.sound = {IDT_34C_B_SOUND_ON: True, IDT_34C_B_SOUND_OFF: False}.get(
-                value
-            )
-        elif opcode in (
-            IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS,
-            IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS,
-        ):
-            if (
-                not IDT_34C_B_BACKLIGHT_BRIGHTNESS_MIN
-                <= value
-                <= IDT_34C_B_BACKLIGHT_BRIGHTNESS_MAX
-            ):
-                return False
-            self.backlight_brightness = value
-        elif opcode in (IDT_34C_B_CMD_SET_ALARM, IDT_34C_B_CMD_GET_ALARM):
-            if len(data) < IDT_34C_B_ALARM_REPORT.size or value == 0:
-                return False
-            probe = value.bit_length()
-            _, _, mode, high, low = IDT_34C_B_ALARM_REPORT.unpack_from(data)
-            self.alarms[probe] = IDT34cBProbeAlarm(
-                low=low / 10 if mode & IDT_34C_B_ALARM_LOW else None,
-                high=high / 10 if mode & IDT_34C_B_ALARM_HIGH else None,
-            )
-        elif opcode in (IDT_34C_B_CMD_SET_CALIBRATION, IDT_34C_B_CMD_GET_CALIBRATION):
-            self._parse_calibration(data)
-        elif opcode in (
-            IDT_34C_B_CMD_SET_TIMER,
-            IDT_34C_B_CMD_GET_TIMER,
-            IDT_34C_B_CMD_TIMER_CANCELLED,
-        ):
-            return self._parse_timer(data)
-        else:
+        parsers: dict[int, Callable[[bytes], bool]] = {
+            IDT_34C_B_CMD_SET_ALARM: self._parse_alarm,
+            IDT_34C_B_CMD_GET_ALARM: self._parse_alarm,
+            IDT_34C_B_CMD_SET_UNIT: self._parse_unit,
+            IDT_34C_B_CMD_GET_UNIT: self._parse_unit,
+            IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS: self._parse_backlight_brightness,
+            IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS: self._parse_backlight_brightness,
+            IDT_34C_B_CMD_SET_CALIBRATION: self._parse_calibration,
+            IDT_34C_B_CMD_GET_CALIBRATION: self._parse_calibration,
+            IDT_34C_B_CMD_SET_SOUND: self._parse_sound,
+            IDT_34C_B_CMD_GET_SOUND: self._parse_sound,
+            IDT_34C_B_CMD_SET_TIMER: self._parse_timer,
+            IDT_34C_B_CMD_GET_TIMER: self._parse_timer,
+            IDT_34C_B_CMD_TIMER_CANCELLED: self._parse_timer,
+        }
+        parser = parsers.get(data[0])
+        return parser is not None and parser(data)
+
+    def _parse_alarm(self, data: bytes) -> bool:
+        """Parse ``02 <probe bit> <mode> <high> <low>``, thresholds in °F x 10."""
+        if len(data) < IDT_34C_B_ALARM_REPORT.size or data[1] == 0:
             return False
+        _, _, mode, high, low = IDT_34C_B_ALARM_REPORT.unpack_from(data)
+        self.alarms[data[1].bit_length()] = IDT34cBProbeAlarm(
+            low=low / 10 if mode & IDT_34C_B_ALARM_LOW else None,
+            high=high / 10 if mode & IDT_34C_B_ALARM_HIGH else None,
+        )
+        return True
+
+    def _parse_unit(self, data: bytes) -> bool:
+        self.display_unit = {
+            IDT_34C_B_UNIT_CELSIUS: Units.TEMP_CELSIUS,
+            IDT_34C_B_UNIT_FAHRENHEIT: Units.TEMP_FAHRENHEIT,
+        }.get(data[1])
+        return True
+
+    def _parse_backlight_brightness(self, data: bytes) -> bool:
+        if (
+            not IDT_34C_B_BACKLIGHT_BRIGHTNESS_MIN
+            <= data[1]
+            <= IDT_34C_B_BACKLIGHT_BRIGHTNESS_MAX
+        ):
+            return False
+        self.backlight_brightness = data[1]
+        return True
+
+    def _parse_sound(self, data: bytes) -> bool:
+        self.sound = {IDT_34C_B_SOUND_ON: True, IDT_34C_B_SOUND_OFF: False}.get(data[1])
         return True
 
     def _parse_timer(self, data: bytes) -> bool:
@@ -374,12 +382,13 @@ class IDT34cBSettings:
         )
         return True
 
-    def _parse_calibration(self, data: bytes) -> None:
+    def _parse_calibration(self, data: bytes) -> bool:
         """Parse ``0a <probe bits> <offset per probe>``, offsets in °F x 10."""
         for probe in range(1, IDT_34C_B_PROBE_COUNT + 1):
             if data[1] & (1 << (probe - 1)) and len(data) > (probe + 1):
                 offset = struct.unpack_from("b", data, probe + 1)[0]
                 self.calibration[probe] = offset / 10
+        return True
 
 
 def _crc8(data: bytes, poly: int, init: int) -> int:
