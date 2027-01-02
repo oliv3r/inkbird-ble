@@ -38,6 +38,7 @@ from inkbird_ble.parser import (
     SENSOR_MODELS,
     INKBIRDBluetoothDeviceData,
     Model,
+    idt_34c_b_verify_code,
 )
 
 from . import async_fire_time_changed
@@ -4791,6 +4792,7 @@ async def test_notify_idt_34c_b_short_packet_dropped() -> None:
         start_notify=start_notify_mock,
         read_gatt_char=AsyncMock(return_value=b"\x55"),
         disconnect=AsyncMock(),
+        write_gatt_char=AsyncMock(),
     )
     with patch("inkbird_ble.parser.establish_connection", return_value=mock_client):
         await parser.async_start(
@@ -4944,3 +4946,11 @@ def test_supported_devices_doc_mentions_every_model() -> None:
     doc_text = doc_path.read_text(encoding="utf-8")
     missing = [m.value for m in Model if m.value not in doc_text]
     assert missing == [], f"Models missing from supported_devices.md: {missing}"
+
+
+def test_idt_34c_b_login_codes() -> None:
+    """Values captured from a real IDT-34c-B that answered ``fc 00``."""
+
+    now_ms = 0x6B366E0D * 1000 + 699
+    challenge = bytes.fromhex("29720427dbb7")
+    assert idt_34c_b_verify_code(challenge, now_ms).hex() == "fcbb020d6e366baf"

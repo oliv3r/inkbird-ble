@@ -44,7 +44,8 @@ must supply it (notify-only devices).
   activation writes (handled transparently) before it starts streaming. The
   `IDT-34c-B` advertises only a name (no manufacturer data), so it is matched
   by local name; its `ff01` characteristic streams all probe temperatures
-  in a single notification.
+  in a single notification. It only streams after a login on its `ff02`
+  command channel, which is handled transparently.
 
 ## Not supported
 

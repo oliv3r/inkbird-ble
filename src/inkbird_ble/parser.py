@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import logging
 import struct
+import time
 from dataclasses import dataclass
 from enum import Enum, StrEnum, auto
 from functools import lru_cache
@@ -224,6 +225,49 @@ IDT_34C_B_BATTERY_UUID = UUID("00002a19-0000-1000-8000-00805f9b34fb")
 IDT_34C_B_NO_PROBE = 0x7FFE
 IDT_34C_B_PROBE_COUNT = 4  # ff01 has 6 probe fields; 5 and 6 are unused
 IDT_34C_B_DATA_LENGTH = 13  # 6 probe fields (12 bytes) + 1 trailing status byte
+IDT_34C_B_COMMAND_UUID = UUID("0000ff02-0000-1000-8000-00805f9b34fb")  # commands
+IDT_34C_B_COMMAND_LENGTH = 7  # opcode + arguments (padded to this)
+IDT_34C_B_CMD_CHALLENGE = 0xFB
+IDT_34C_B_CMD_VERIFY = 0xFC
+IDT_34C_B_VERIFY_POLY = 0xD5
+IDT_34C_B_VERIFY_INIT = 0x00
+IDT_34C_B_CHALLENGE_POLY = 0x9B
+IDT_34C_B_CHALLENGE_INIT = 0xFF
+IDT_34C_B_LOGIN_TIMEOUT = 5.0
+IDT_34C_B_LOGIN_OK = bytes([0xFC, 0x00])
+
+
+def _crc8(data: bytes, poly: int, init: int) -> int:
+    crc = init
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = ((crc << 1) ^ poly) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+    return crc
+
+
+def idt_34c_b_command(opcode: int, payload: bytes = b"") -> bytes:
+    """Build a 7-byte IDT-34c-B ff02 command."""
+    return bytes([opcode, *payload]).ljust(IDT_34C_B_COMMAND_LENGTH, b"\x00")
+
+
+def _ms_now(now_ms: int | None) -> int:
+    return int(time.time() * 1000) if now_ms is None else now_ms
+
+
+def idt_34c_b_verify_code(challenge: bytes, now_ms: int | None = None) -> bytes:
+    """Answer an ``fb`` challenge with the ``fc`` verify command."""
+    now = _ms_now(now_ms)
+    head = struct.pack("<HI", now % 1000, now // 1000)
+    buf = head + bytes(
+        [
+            _crc8(head, IDT_34C_B_VERIFY_POLY, IDT_34C_B_VERIFY_INIT),
+            _crc8(challenge, IDT_34C_B_CHALLENGE_POLY, IDT_34C_B_CHALLENGE_INIT),
+        ]
+    )
+    crc = _crc8(buf, IDT_34C_B_VERIFY_POLY, IDT_34C_B_VERIFY_INIT)
+    return bytes([IDT_34C_B_CMD_VERIFY]) + head + bytes([crc])
+
 
 MODEL_INFO = {
     Model.IBBQ_1: ModelInfo(
@@ -657,6 +701,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         # Last time we got a full update from ADV data
         self._last_full_update = 0.0
         self._notify_task: asyncio.Task[None] | None = None
+        self._idt_34c_b_pending: dict[int, asyncio.Future[bytes]] = {}
         self._running = True
         self._device_data = device_data.copy() if device_data else {}
         self._update_callback = update_callback
@@ -749,6 +794,8 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
                 # timeout (asyncio.TimeoutError is an alias since 3.11).
                 _LOGGER.debug("IDT-34c-B battery read failed: %s", err)
         await client.start_notify(notify_uuid, self._notify_callback)
+        if self._device_type is Model.IDT_34C_B:
+            await self._async_idt_34c_b_login(client)
         for char_uuid, payload in dev_info.notify_init_writes:
             # Some devices (e.g. IHT-2PB) only start streaming after an
             # activation command is written. These writes are best-effort:
@@ -757,6 +804,68 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
             with contextlib.suppress(BleakError):
                 await client.write_gatt_char(char_uuid, payload, response=False)
         await disconnect_future  # wait for disconnect
+
+    async def _async_idt_34c_b_login(self, client: BleakClientWithServiceCache) -> bool:
+        """Authenticate an IDT-34c-B session on its ff02 command channel.
+
+        Without this the unit never streams ff01 and drops the link after a
+        minute or two. The handshake: request a challenge with ``fb``, answer
+        it with ``fc`` + a time-derived code, and the unit acknowledges with
+        ``fc 00``.
+        """
+        try:
+            await client.start_notify(
+                IDT_34C_B_COMMAND_UUID, self._idt_34c_b_on_command
+            )
+            challenge = await self._async_idt_34c_b_request(
+                client,
+                idt_34c_b_command(IDT_34C_B_CMD_CHALLENGE),
+                IDT_34C_B_CMD_CHALLENGE,
+            )
+        except (BleakError, TimeoutError) as err:
+            _LOGGER.debug("IDT-34c-B login failed: %s", err)
+            return False
+        try:
+            reply = await self._async_idt_34c_b_request(
+                client, idt_34c_b_verify_code(challenge[1:]), IDT_34C_B_CMD_VERIFY
+            )
+        except TimeoutError:
+            reply = b""
+        except BleakError as err:
+            _LOGGER.debug("IDT-34c-B login failed: %s", err)
+            return False
+        if reply != IDT_34C_B_LOGIN_OK:
+            _LOGGER.debug("IDT-34c-B login refused: %s", reply.hex())
+            return False
+        _LOGGER.debug("IDT-34c-B login succeeded")
+        return True
+
+    async def _async_idt_34c_b_request(
+        self,
+        client: BleakClientWithServiceCache,
+        payload: bytes,
+        reply: int,
+    ) -> bytes:
+        """Write an ff02 command and wait for the reply with opcode ``reply``."""
+        future: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+        self._idt_34c_b_pending[reply] = future
+        try:
+            await client.write_gatt_char(IDT_34C_B_COMMAND_UUID, payload)
+            async with asyncio.timeout(IDT_34C_B_LOGIN_TIMEOUT):
+                return await future
+        finally:
+            self._idt_34c_b_pending.pop(reply, None)
+
+    def _idt_34c_b_on_command(
+        self, _: BleakGATTCharacteristic, data: bytearray
+    ) -> None:
+        """Handle an ff02 notification: login replies."""
+        _LOGGER.debug("IDT-34c-B ff02: %s", bytes(data).hex())
+        if not data:
+            return
+        opcode = data[0]
+        if (future := self._idt_34c_b_pending.get(opcode)) and not future.done():
+            future.set_result(bytes(data))
 
     def _notify_callback(
         self, sender: BleakGATTCharacteristic, data: bytearray

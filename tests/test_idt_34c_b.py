@@ -91,6 +91,7 @@ async def test_notify_idt_34c_b_temperature_decode() -> None:
         start_notify=start_notify_mock,
         read_gatt_char=read_gatt_char_mock,
         disconnect=AsyncMock(),
+        write_gatt_char=AsyncMock(),
     )
     with patch("inkbird_ble.parser.establish_connection", return_value=mock_client):
         await parser.async_start(
@@ -136,6 +137,7 @@ async def test_notify_idt_34c_b_battery_read_failure_still_emits_temps() -> None
         start_notify=start_notify_mock,
         read_gatt_char=AsyncMock(side_effect=BleakError("no battery char")),
         disconnect=AsyncMock(),
+        write_gatt_char=AsyncMock(),
     )
     with patch("inkbird_ble.parser.establish_connection", return_value=mock_client):
         await parser.async_start(
@@ -175,6 +177,7 @@ async def test_notify_idt_34c_b_battery_empty_read_omits_battery() -> None:
         start_notify=start_notify_mock,
         read_gatt_char=AsyncMock(return_value=b""),
         disconnect=AsyncMock(),
+        write_gatt_char=AsyncMock(),
     )
     with patch("inkbird_ble.parser.establish_connection", return_value=mock_client):
         await parser.async_start(
@@ -214,6 +217,7 @@ async def test_notify_idt_34c_b_implausible_battery_dropped() -> None:
         start_notify=start_notify_mock,
         read_gatt_char=AsyncMock(return_value=b"\xff"),  # 255% -> implausible
         disconnect=AsyncMock(),
+        write_gatt_char=AsyncMock(),
     )
     with patch("inkbird_ble.parser.establish_connection", return_value=mock_client):
         await parser.async_start(
@@ -253,6 +257,7 @@ async def test_notify_idt_34c_b_battery_timeout_still_emits_temps() -> None:
         start_notify=start_notify_mock,
         read_gatt_char=AsyncMock(side_effect=TimeoutError()),
         disconnect=AsyncMock(),
+        write_gatt_char=AsyncMock(),
     )
     with patch("inkbird_ble.parser.establish_connection", return_value=mock_client):
         await parser.async_start(
@@ -287,6 +292,7 @@ async def test_notify_idt_34c_b_without_update_callback() -> None:
         start_notify=start_notify_mock,
         read_gatt_char=AsyncMock(return_value=b"\x55"),
         disconnect=AsyncMock(),
+        write_gatt_char=AsyncMock(),
     )
     with patch("inkbird_ble.parser.establish_connection", return_value=mock_client):
         await parser.async_start(
@@ -295,3 +301,45 @@ async def test_notify_idt_34c_b_without_update_callback() -> None:
         )
         await asyncio.sleep(0)
         await parser.async_stop()
+
+
+def _login_client(
+    replies: dict[int, str],
+) -> tuple[MagicMock, list[bytes]]:
+    """A client whose unit answers ff02 writes by opcode."""
+    callbacks: dict[str, Callable[[Any, bytes], None]] = {}
+    writes: list[bytes] = []
+
+    async def start_notify_mock(
+        uuid: Any, callback: Callable[[Any, bytes], None]
+    ) -> None:
+        callbacks[str(uuid)] = callback
+
+    async def write_mock(uuid: Any, data: bytes, **_: Any) -> None:
+        writes.append(bytes(data))
+        if (reply := replies.get(data[0])) is not None:
+            callbacks[str(uuid)](uuid, bytes.fromhex(reply))
+
+    client = MagicMock(start_notify=start_notify_mock, write_gatt_char=write_mock)
+    return client, writes
+
+
+@pytest.mark.asyncio
+async def test_idt_34c_b_login_handshake() -> None:
+    """The fb challenge is answered with fc; the unit acknowledges fc 00."""
+    parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
+    client, writes = _login_client({0xFB: "fb29720427dbb7", 0xFC: "fc00"})
+    assert await parser._async_idt_34c_b_login(client) is True  # noqa: SLF001
+    assert [w[0] for w in writes] == [0xFB, 0xFC]
+    assert writes[0] == bytes.fromhex("fb000000000000")
+    assert [len(w) for w in writes] == [7, 8]
+
+
+@pytest.mark.asyncio
+async def test_idt_34c_b_login_ignored() -> None:
+    """A unit that wants pairing sends a challenge but ignores the answer."""
+    parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
+    client, writes = _login_client({0xFB: "fb59162a364ecc"})  # captured
+    with patch("inkbird_ble.parser.IDT_34C_B_LOGIN_TIMEOUT", 0.01):
+        assert await parser._async_idt_34c_b_login(client) is False  # noqa: SLF001
+    assert [w[0] for w in writes] == [0xFB, 0xFC]
