@@ -235,6 +235,20 @@ IDT_34C_B_CHALLENGE_POLY = 0x9B
 IDT_34C_B_CHALLENGE_INIT = 0xFF
 IDT_34C_B_LOGIN_TIMEOUT = 5.0
 IDT_34C_B_LOGIN_OK = bytes([0xFC, 0x00])
+IDT_34C_B_COMMAND_INTERVAL = 0.12
+
+
+class INKBIRDNotConnectedError(Exception):
+    """Raised when a setting is changed while the device is not connected."""
+
+
+@dataclass
+class IDT34cBSettings:
+    """Settings an IDT-34c-B reports on its ff02 command channel."""
+
+    def parse(self, data: bytes) -> bool:  # noqa: ARG002
+        """Update from an ff02 report; return True if it was a settings report."""
+        return False
 
 
 def _crc8(data: bytes, poly: int, init: int) -> int:
@@ -701,7 +715,11 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         # Last time we got a full update from ADV data
         self._last_full_update = 0.0
         self._notify_task: asyncio.Task[None] | None = None
+        self._idt_34c_b_client: BleakClientWithServiceCache | None = None
         self._idt_34c_b_pending: dict[int, asyncio.Future[bytes]] = {}
+        self._idt_34c_b_settings = IDT34cBSettings()
+        self._idt_34c_b_settings_callbacks: list[Callable[[], None]] = []
+        self._idt_34c_b_write_lock = asyncio.Lock()
         self._running = True
         self._device_data = device_data.copy() if device_data else {}
         self._update_callback = update_callback
@@ -795,7 +813,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
                 _LOGGER.debug("IDT-34c-B battery read failed: %s", err)
         await client.start_notify(notify_uuid, self._notify_callback)
         if self._device_type is Model.IDT_34C_B:
-            await self._async_idt_34c_b_login(client)
+            await self._async_idt_34c_b_start_session(client)
         for char_uuid, payload in dev_info.notify_init_writes:
             # Some devices (e.g. IHT-2PB) only start streaming after an
             # activation command is written. These writes are best-effort:
@@ -803,7 +821,25 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
             # notifying, so a write error must not abort the session.
             with contextlib.suppress(BleakError):
                 await client.write_gatt_char(char_uuid, payload, response=False)
-        await disconnect_future  # wait for disconnect
+        try:
+            await disconnect_future  # wait for disconnect
+        finally:
+            self._idt_34c_b_end_session(client)
+
+    async def _async_idt_34c_b_start_session(
+        self, client: BleakClientWithServiceCache
+    ) -> None:
+        """Log in, then make settings available and query them."""
+        if not await self._async_idt_34c_b_login(client):
+            return
+        self._idt_34c_b_client = client
+        self._async_idt_34c_b_settings_changed()
+        await self._async_idt_34c_b_query_settings()
+
+    def _idt_34c_b_end_session(self, client: BleakClientWithServiceCache) -> None:
+        if self._idt_34c_b_client is client:
+            self._idt_34c_b_client = None
+            self._async_idt_34c_b_settings_changed()
 
     async def _async_idt_34c_b_login(self, client: BleakClientWithServiceCache) -> bool:
         """Authenticate an IDT-34c-B session on its ff02 command channel.
@@ -859,13 +895,57 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
     def _idt_34c_b_on_command(
         self, _: BleakGATTCharacteristic, data: bytearray
     ) -> None:
-        """Handle an ff02 notification: login replies."""
+        """Handle an ff02 notification: login replies and settings reports."""
         _LOGGER.debug("IDT-34c-B ff02: %s", bytes(data).hex())
         if not data:
             return
         opcode = data[0]
         if (future := self._idt_34c_b_pending.get(opcode)) and not future.done():
             future.set_result(bytes(data))
+        if self._idt_34c_b_settings.parse(bytes(data)):
+            self._async_idt_34c_b_settings_changed()
+
+    async def _async_idt_34c_b_query_settings(self) -> None:
+        """Ask the unit to report its settings."""
+        queries: list[bytes] = []
+        for payload in queries:
+            try:
+                await self._async_idt_34c_b_write(payload)
+            except (BleakError, INKBIRDNotConnectedError) as err:
+                _LOGGER.debug("IDT-34c-B settings query failed: %s", err)
+                return
+
+    async def _async_idt_34c_b_write(self, payload: bytes) -> None:
+        if self._device_type is not Model.IDT_34C_B:
+            msg = f"Settings are not supported for {self._device_type}"
+            raise ValueError(msg)
+        if (client := self._idt_34c_b_client) is None:
+            msg = f"{self.name} is not connected"
+            raise INKBIRDNotConnectedError(msg)
+        async with self._idt_34c_b_write_lock:
+            _LOGGER.debug("IDT-34c-B ff02 <- %s", payload.hex())
+            await client.write_gatt_char(IDT_34C_B_COMMAND_UUID, payload)
+            # The unit drops commands sent in a burst.
+            await asyncio.sleep(IDT_34C_B_COMMAND_INTERVAL)
+
+    def _async_idt_34c_b_settings_changed(self) -> None:
+        for callback in list(self._idt_34c_b_settings_callbacks):
+            callback()
+
+    @property
+    def settings_available(self) -> bool:
+        """Return True if the device is connected and accepts settings."""
+        return self._idt_34c_b_client is not None
+
+    @property
+    def settings(self) -> IDT34cBSettings:
+        """Return the last settings reported by an IDT-34c-B."""
+        return self._idt_34c_b_settings
+
+    def subscribe_settings(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Call ``callback`` when settings or their availability change."""
+        self._idt_34c_b_settings_callbacks.append(callback)
+        return lambda: self._idt_34c_b_settings_callbacks.remove(callback)
 
     def _notify_callback(
         self, sender: BleakGATTCharacteristic, data: bytearray

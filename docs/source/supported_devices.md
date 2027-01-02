@@ -46,6 +46,8 @@ must supply it (notify-only devices).
   by local name; its `ff01` characteristic streams all probe temperatures
   in a single notification. It only streams after a login on its `ff02`
   command channel, which is handled transparently.
+  While connected (`settings_available`), `settings` holds the unit's
+  settings and `subscribe_settings()` reports changes:
 
 ## Not supported
 

@@ -12,14 +12,21 @@ from sensor_state_data import (
     Units,
 )
 
-from .parser import INKBIRDBluetoothDeviceData, Model
+from .parser import (
+    IDT34cBSettings,
+    INKBIRDBluetoothDeviceData,
+    INKBIRDNotConnectedError,
+    Model,
+)
 
 __version__ = "1.7.1"
 
 __all__ = [
     "DeviceClass",
     "DeviceKey",
+    "IDT34cBSettings",
     "INKBIRDBluetoothDeviceData",
+    "INKBIRDNotConnectedError",
     "Model",
     "SensorDescription",
     "SensorDeviceInfo",

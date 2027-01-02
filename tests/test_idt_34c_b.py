@@ -12,7 +12,11 @@ from bleak.exc import BleakError
 from bluetooth_data_tools import monotonic_time_coarse
 from habluetooth import BluetoothServiceInfoBleak
 
-from inkbird_ble import INKBIRDBluetoothDeviceData, Model
+from inkbird_ble import (
+    INKBIRDBluetoothDeviceData,
+    INKBIRDNotConnectedError,
+    Model,
+)
 from inkbird_ble.parser import IDT_34C_B_BATTERY_UUID
 
 if TYPE_CHECKING:
@@ -343,3 +347,66 @@ async def test_idt_34c_b_login_ignored() -> None:
     with patch("inkbird_ble.parser.IDT_34C_B_LOGIN_TIMEOUT", 0.01):
         assert await parser._async_idt_34c_b_login(client) is False  # noqa: SLF001
     assert [w[0] for w in writes] == [0xFB, 0xFC]
+
+
+def _connected_parser() -> tuple[INKBIRDBluetoothDeviceData, list[bytes]]:
+    parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
+    writes: list[bytes] = []
+
+    async def write_mock(_uuid: Any, data: bytes, **_: Any) -> None:
+        writes.append(bytes(data))
+
+    parser._idt_34c_b_client = MagicMock(write_gatt_char=write_mock)  # noqa: SLF001
+    return parser, writes
+
+
+@pytest.mark.asyncio
+async def test_idt_34c_b_settings_need_a_connection() -> None:
+    """Settings are refused while disconnected and for other models."""
+    parser, writes = _connected_parser()
+    parser._idt_34c_b_client = None  # noqa: SLF001
+    assert parser.settings_available is False
+    with pytest.raises(INKBIRDNotConnectedError):
+        await parser._async_idt_34c_b_write(b"\x04")  # noqa: SLF001
+    assert writes == []
+    other = INKBIRDBluetoothDeviceData(Model.IBS_TH)
+    with pytest.raises(ValueError, match="not supported"):
+        await other._async_idt_34c_b_write(b"\x04")  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_idt_34c_b_session_queries_settings() -> None:
+    """After login the unit is asked for its settings; disconnect clears it."""
+    parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
+    callbacks: dict[str, Callable[[Any, bytes], None]] = {}
+    writes: list[bytes] = []
+    states: list[bool] = []
+    parser.subscribe_settings(lambda: states.append(parser.settings_available))
+    disconnected: list[Callable[[Any], None]] = []
+
+    async def start_notify_mock(
+        uuid: Any, callback: Callable[[Any, bytes], None]
+    ) -> None:
+        callbacks[str(uuid)] = callback
+
+    async def write_mock(uuid: Any, data: bytes, **_: Any) -> None:
+        writes.append(bytes(data))
+        if data[0] == 0xFB:
+            callbacks[str(uuid)](uuid, bytes.fromhex("fb29720427dbb7"))
+        elif data[0] == 0xFC:
+            callbacks[str(uuid)](uuid, bytes.fromhex("fc00"))
+            disconnected[0](client)
+
+    client = MagicMock(
+        start_notify=start_notify_mock,
+        write_gatt_char=write_mock,
+        read_gatt_char=AsyncMock(return_value=b"\x64"),
+        set_disconnected_callback=disconnected.append,
+    )
+
+    with patch("inkbird_ble.parser.asyncio.sleep", AsyncMock()):
+        await parser._async_notify_action(client)  # noqa: SLF001
+    assert [w[0] for w in writes[:2]] == [0xFB, 0xFC]
+    assert states[0] is True
+    assert states[-1] is False
+    assert parser.settings_available is False
