@@ -235,6 +235,8 @@ IDT_34C_B_CMD_SET_UNIT = 0x03
 IDT_34C_B_CMD_GET_UNIT = 0x04
 IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS = 0x05
 IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS = 0x06
+IDT_34C_B_CMD_SET_BACKLIGHT_TIMEOUT = 0x07
+IDT_34C_B_CMD_GET_BACKLIGHT_TIMEOUT = 0x08
 IDT_34C_B_CMD_SET_CALIBRATION = 0x09
 IDT_34C_B_CMD_GET_CALIBRATION = 0x0A
 IDT_34C_B_CMD_SET_SOUND = 0x0B
@@ -255,6 +257,9 @@ IDT_34C_B_SOUND_ON = 0x5A
 IDT_34C_B_SOUND_OFF = 0x11
 IDT_34C_B_BACKLIGHT_BRIGHTNESS_MIN = 1  # 0 is refused
 IDT_34C_B_BACKLIGHT_BRIGHTNESS_MAX = 99  # 100 is refused
+IDT_34C_B_BACKLIGHT_TIMEOUT_MIN = 1  # seconds, 0 is ignored
+IDT_34C_B_BACKLIGHT_TIMEOUT_MAX = 65535  # seconds
+IDT_34C_B_BACKLIGHT_TIMEOUT_REPORT = struct.Struct("<BH")  # opcode, seconds
 IDT_34C_B_ALARM_LOW = 0x01
 IDT_34C_B_ALARM_HIGH = 0x10
 IDT_34C_B_ALARM_REPORT = struct.Struct("<BBBhh")  # opcode, bit, mode, high, low
@@ -306,6 +311,7 @@ class IDT34cBSettings:
     display_unit: Units | None = None
     sound: bool | None = None
     backlight_brightness: int | None = None
+    backlight_timeout: int | None = None
     alarms: dict[int, IDT34cBProbeAlarm] = field(default_factory=dict)
     calibration: dict[int, float] = field(default_factory=dict)
     timers: dict[int, IDT34cBProbeTimer | None] = field(default_factory=dict)
@@ -322,6 +328,8 @@ class IDT34cBSettings:
             IDT_34C_B_CMD_GET_UNIT: self._parse_unit,
             IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS: self._parse_backlight_brightness,
             IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS: self._parse_backlight_brightness,
+            IDT_34C_B_CMD_SET_BACKLIGHT_TIMEOUT: self._parse_backlight_timeout,
+            IDT_34C_B_CMD_GET_BACKLIGHT_TIMEOUT: self._parse_backlight_timeout,
             IDT_34C_B_CMD_SET_CALIBRATION: self._parse_calibration,
             IDT_34C_B_CMD_GET_CALIBRATION: self._parse_calibration,
             IDT_34C_B_CMD_SET_SOUND: self._parse_sound,
@@ -359,6 +367,13 @@ class IDT34cBSettings:
         ):
             return False
         self.backlight_brightness = data[1]
+        return True
+
+    def _parse_backlight_timeout(self, data: bytes) -> bool:
+        if len(data) < IDT_34C_B_BACKLIGHT_TIMEOUT_REPORT.size:
+            return False
+        _, seconds = IDT_34C_B_BACKLIGHT_TIMEOUT_REPORT.unpack_from(data)
+        self.backlight_timeout = seconds
         return True
 
     def _parse_sound(self, data: bytes) -> bool:
@@ -1111,6 +1126,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
             idt_34c_b_command(IDT_34C_B_CMD_GET_UNIT),
             idt_34c_b_command(IDT_34C_B_CMD_GET_SOUND),
             idt_34c_b_command(IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS),
+            idt_34c_b_command(IDT_34C_B_CMD_GET_BACKLIGHT_TIMEOUT),
             *(
                 idt_34c_b_command(IDT_34C_B_CMD_GET_ALARM, bytes([1 << (probe - 1)]))
                 for probe in range(1, IDT_34C_B_PROBE_COUNT + 1)
@@ -1189,6 +1205,24 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
             raise ValueError(msg)
         await self._async_idt_34c_b_write(
             idt_34c_b_command(IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS, bytes([level]))
+        )
+
+    async def async_set_backlight_timeout(self, seconds: int) -> None:
+        """Set how long the display stays lit after a button press."""
+        if (
+            not IDT_34C_B_BACKLIGHT_TIMEOUT_MIN
+            <= seconds
+            <= IDT_34C_B_BACKLIGHT_TIMEOUT_MAX
+        ):
+            msg = (
+                f"Backlight timeout must be {IDT_34C_B_BACKLIGHT_TIMEOUT_MIN}-"
+                f"{IDT_34C_B_BACKLIGHT_TIMEOUT_MAX} s, got {seconds}"
+            )
+            raise ValueError(msg)
+        await self._async_idt_34c_b_write(
+            idt_34c_b_command(
+                IDT_34C_B_CMD_SET_BACKLIGHT_TIMEOUT, struct.pack("<H", seconds)
+            )
         )
 
     async def async_set_probe_alarm(

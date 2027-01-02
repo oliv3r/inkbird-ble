@@ -435,6 +435,19 @@ async def test_idt_34c_b_backlight_brightness() -> None:
 
 
 @pytest.mark.asyncio
+async def test_idt_34c_b_backlight_timeout() -> None:
+    """The backlight timeout is LE16 seconds, reported with 07/08, set with 07."""
+    parser, writes = _connected_parser()
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    on_command(MagicMock(), bytearray.fromhex("080100"))  # captured
+    assert parser.settings.backlight_timeout == 1
+    await parser.async_set_backlight_timeout(300)
+    assert [w.hex() for w in writes] == ["072c0100000000"]
+    with pytest.raises(ValueError, match="Backlight"):
+        await parser.async_set_backlight_timeout(0)
+
+
+@pytest.mark.asyncio
 async def test_idt_34c_b_probe_alarms() -> None:
     """Probe alarms are °F x 10 with mode bits 0x10 (high) and 0x01 (low)."""
     parser, writes = _connected_parser()
@@ -645,6 +658,7 @@ async def test_idt_34c_b_session_queries_settings() -> None:
     assert "04000000000000" in queries
     assert "0c000000000000" in queries
     assert "06000000000000" in queries
+    assert "08000000000000" in queries
     assert {
         "02010000000000",
         "02020000000000",
