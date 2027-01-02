@@ -59,6 +59,7 @@ must supply it (notify-only devices).
   - firmware version (read only)
   - probe high/low alarms in °F: `async_set_probe_alarm()`
   - repeating alarms every N minutes (0: once): `async_set_alarm_repeat()`
+  - probe pre-alarms, °F below the high alarm: `async_set_probe_pre_alarm()`
   - silencing alarms, all or per probe: `async_stop_alarm()`
   - probe calibration offsets in °F (±12.6): `async_set_probe_calibration()`
   - probe timers (countdown or count up, kept on the unit; they need the

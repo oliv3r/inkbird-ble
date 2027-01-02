@@ -246,6 +246,8 @@ IDT_34C_B_CMD_GET_FIRMWARE = 0x0F
 IDT_34C_B_CMD_SET_ALARM_REPEAT = 0x10
 IDT_34C_B_CMD_GET_ALARM_REPEAT = 0x11
 IDT_34C_B_CMD_TIME_SYNC = 0x19
+IDT_34C_B_CMD_SET_PRE_ALARM = 0x23
+IDT_34C_B_CMD_PRE_ALARM = 0x24
 IDT_34C_B_CMD_SET_TIMER = 0x25
 IDT_34C_B_CMD_GET_TIMER = 0x26
 IDT_34C_B_CMD_CANCEL_TIMER = 0x27
@@ -270,6 +272,9 @@ IDT_34C_B_ALARM_REPEAT = 0x01
 IDT_34C_B_ALARM_ONCE = 0x11
 IDT_34C_B_ALARM_REPEAT_MAX = 255  # minutes
 IDT_34C_B_ALARM_REPEAT_REPORT = struct.Struct("<BBB")  # opcode, mode, minutes
+IDT_34C_B_PRE_ALARM_MAX = 32767  # °F x 10
+# opcode, probe bits, offset per probe (set with 23, reported with 24)
+IDT_34C_B_PRE_ALARMS = struct.Struct(f"<BB{IDT_34C_B_PROBE_COUNT}H")
 IDT_34C_B_ALL_PROBES = 0x3F
 IDT_34C_B_CALIBRATION_MAX = 126  # °F x 10
 IDT_34C_B_TIMER_COUNT_UP = 0x80
@@ -322,6 +327,7 @@ class IDT34cBSettings:
     firmware: str | None = None
     alarms: dict[int, IDT34cBProbeAlarm] = field(default_factory=dict)
     alarm_repeat: int | None = None
+    pre_alarms: dict[int, float] = field(default_factory=dict)
     calibration: dict[int, float] = field(default_factory=dict)
     timers: dict[int, IDT34cBProbeTimer | None] = field(default_factory=dict)
     logging: bool | None = None
@@ -346,6 +352,7 @@ class IDT34cBSettings:
             IDT_34C_B_CMD_GET_FIRMWARE: self._parse_firmware,
             IDT_34C_B_CMD_SET_ALARM_REPEAT: self._parse_alarm_repeat,
             IDT_34C_B_CMD_GET_ALARM_REPEAT: self._parse_alarm_repeat,
+            IDT_34C_B_CMD_PRE_ALARM: self._parse_pre_alarms,
             IDT_34C_B_CMD_SET_TIMER: self._parse_timer,
             IDT_34C_B_CMD_GET_TIMER: self._parse_timer,
             IDT_34C_B_CMD_TIMER_CANCELLED: self._parse_timer,
@@ -423,6 +430,16 @@ class IDT34cBSettings:
         self.timers[probe] = IDT34cBProbeTimer(
             start, end, count_up=bool(value & IDT_34C_B_TIMER_COUNT_UP)
         )
+        return True
+
+    def _parse_pre_alarms(self, data: bytes) -> bool:
+        """Parse ``24 <probe bits> <LE16 per probe>``, offsets in °F x 10."""
+        if len(data) < IDT_34C_B_PRE_ALARMS.size:
+            return False
+        _, bits, *offsets = IDT_34C_B_PRE_ALARMS.unpack_from(data)
+        for probe, offset in enumerate(offsets, 1):
+            if bits & (1 << (probe - 1)):
+                self.pre_alarms[probe] = offset / 10
         return True
 
     def _parse_calibration(self, data: bytes) -> bool:
@@ -1164,6 +1181,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
             idt_34c_b_command(
                 IDT_34C_B_CMD_GET_CALIBRATION, bytes([(1 << IDT_34C_B_PROBE_COUNT) - 1])
             ),
+            idt_34c_b_command(IDT_34C_B_CMD_PRE_ALARM),
         ]
         for payload in queries:
             try:
@@ -1291,6 +1309,23 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         )
         await self._async_idt_34c_b_write(
             idt_34c_b_command(IDT_34C_B_CMD_SET_ALARM_REPEAT, args)
+        )
+
+    async def async_set_probe_pre_alarm(self, probe: int, offset: float) -> None:
+        """Warn ``offset`` °F before a probe reaches its high alarm; 0 is off."""
+        if not 1 <= probe <= IDT_34C_B_PROBE_COUNT:
+            msg = f"Probe must be 1-{IDT_34C_B_PROBE_COUNT}, got {probe}"
+            raise ValueError(msg)
+        raw = round(offset * 10)
+        if not 0 <= raw <= IDT_34C_B_PRE_ALARM_MAX:
+            msg = f"Pre-alarm must be 0-{IDT_34C_B_PRE_ALARM_MAX / 10} °F, got {offset}"
+            raise ValueError(msg)
+        offsets = [0] * IDT_34C_B_PROBE_COUNT
+        offsets[probe - 1] = raw
+        await self._async_idt_34c_b_write(
+            IDT_34C_B_PRE_ALARMS.pack(
+                IDT_34C_B_CMD_SET_PRE_ALARM, 1 << (probe - 1), *offsets
+            )
         )
 
     async def async_stop_alarm(self, probes: Iterable[int] | None = None) -> None:
