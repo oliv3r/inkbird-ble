@@ -455,6 +455,33 @@ async def test_idt_34c_b_probe_alarms() -> None:
 
 
 @pytest.mark.asyncio
+async def test_idt_34c_b_stop_alarm() -> None:
+    """Stopping an alarm sends 0d 3f, then 29 3f."""
+    parser, writes = _connected_parser()
+    with patch("inkbird_ble.parser.asyncio.sleep", AsyncMock()):
+        await parser.async_stop_alarm()
+    assert [w.hex() for w in writes] == ["0d3f0000000000", "293f0000000000"]
+
+
+@pytest.mark.asyncio
+async def test_idt_34c_b_stop_alarm_per_probe() -> None:
+    """Single probes are selected with their bit, as in the alarm commands."""
+    parser, writes = _connected_parser()
+    with patch("inkbird_ble.parser.asyncio.sleep", AsyncMock()):
+        await parser.async_stop_alarm([2])
+        await parser.async_stop_alarm((1, 4))
+    assert [w.hex() for w in writes] == [
+        "0d020000000000",
+        "29020000000000",
+        "0d090000000000",
+        "29090000000000",
+    ]
+    for probes in ([], [0], [5]):
+        with pytest.raises(ValueError, match="Probe"):
+            await parser.async_stop_alarm(probes)
+
+
+@pytest.mark.asyncio
 async def test_idt_34c_b_pairing_required() -> None:
     """A refused login is reported; a pairing request then sends fd."""
     parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)

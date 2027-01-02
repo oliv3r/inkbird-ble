@@ -56,6 +56,7 @@ must supply it (notify-only devices).
   - sound: `async_set_sound()`
   - backlight brightness (1-99): `async_set_backlight_brightness()`
   - probe high/low alarms in °F: `async_set_probe_alarm()`
+  - silencing alarms, all or per probe: `async_stop_alarm()`
 
 ## Not supported
 

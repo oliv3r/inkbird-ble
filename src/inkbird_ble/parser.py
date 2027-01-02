@@ -235,6 +235,8 @@ IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS = 0x05
 IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS = 0x06
 IDT_34C_B_CMD_SET_SOUND = 0x0B
 IDT_34C_B_CMD_GET_SOUND = 0x0C
+IDT_34C_B_CMD_STOP_ALARM = 0x0D
+IDT_34C_B_CMD_ACK_ALARM = 0x29
 IDT_34C_B_CMD_CHALLENGE = 0xFB
 IDT_34C_B_CMD_VERIFY = 0xFC
 IDT_34C_B_CMD_PAIR = 0xFD
@@ -247,6 +249,7 @@ IDT_34C_B_BACKLIGHT_BRIGHTNESS_MAX = 99  # 100 is refused
 IDT_34C_B_ALARM_LOW = 0x01
 IDT_34C_B_ALARM_HIGH = 0x10
 IDT_34C_B_ALARM_REPORT = struct.Struct("<BBBhh")  # opcode, bit, mode, high, low
+IDT_34C_B_ALL_PROBES = 0x3F
 IDT_34C_B_VERIFY_POLY = 0xD5
 IDT_34C_B_VERIFY_INIT = 0x00
 IDT_34C_B_CHALLENGE_POLY = 0x9B
@@ -255,6 +258,7 @@ IDT_34C_B_LOGIN_TIMEOUT = 5.0
 IDT_34C_B_LOGIN_OK = bytes([0xFC, 0x00])
 IDT_34C_B_REPORT = struct.Struct("<BB")  # opcode, value
 IDT_34C_B_COMMAND_INTERVAL = 0.12
+IDT_34C_B_STOP_ALARM_DELAY = 0.5
 IDT_34C_B_PAIR_TIMEOUT = 30.0
 
 
@@ -1114,6 +1118,34 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         await self._async_idt_34c_b_write(payload)
         self._idt_34c_b_settings.alarms[probe] = IDT34cBProbeAlarm(low, high)
         self._async_idt_34c_b_settings_changed()
+
+    async def async_stop_alarm(self, probes: Iterable[int] | None = None) -> None:
+        """Silence sounding alarms.
+
+        ``probes`` selects which probes' alarms to silence; all of them by
+        default. The probe mask uses the same bits as the alarm commands;
+        single-probe masks were verified on a real unit to silence only that
+        probe.
+        """
+        if probes is None:
+            mask = IDT_34C_B_ALL_PROBES
+        else:
+            mask = 0
+            for probe in probes:
+                if not 1 <= probe <= IDT_34C_B_PROBE_COUNT:
+                    msg = f"Probe must be 1-{IDT_34C_B_PROBE_COUNT}, got {probe}"
+                    raise ValueError(msg)
+                mask |= 1 << (probe - 1)
+            if not mask:
+                msg = "Probe list is empty"
+                raise ValueError(msg)
+        await self._async_idt_34c_b_write(
+            idt_34c_b_command(IDT_34C_B_CMD_STOP_ALARM, bytes([mask]))
+        )
+        await asyncio.sleep(IDT_34C_B_STOP_ALARM_DELAY)
+        await self._async_idt_34c_b_write(
+            idt_34c_b_command(IDT_34C_B_CMD_ACK_ALARM, bytes([mask]))
+        )
 
     @property
     def pairing_required(self) -> bool:
