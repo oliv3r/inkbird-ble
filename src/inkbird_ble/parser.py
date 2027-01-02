@@ -243,6 +243,8 @@ IDT_34C_B_CMD_SET_SOUND = 0x0B
 IDT_34C_B_CMD_GET_SOUND = 0x0C
 IDT_34C_B_CMD_STOP_ALARM = 0x0D
 IDT_34C_B_CMD_GET_FIRMWARE = 0x0F
+IDT_34C_B_CMD_SET_ALARM_REPEAT = 0x10
+IDT_34C_B_CMD_GET_ALARM_REPEAT = 0x11
 IDT_34C_B_CMD_TIME_SYNC = 0x19
 IDT_34C_B_CMD_SET_TIMER = 0x25
 IDT_34C_B_CMD_GET_TIMER = 0x26
@@ -264,6 +266,10 @@ IDT_34C_B_BACKLIGHT_TIMEOUT_REPORT = struct.Struct("<BH")  # opcode, seconds
 IDT_34C_B_ALARM_LOW = 0x01
 IDT_34C_B_ALARM_HIGH = 0x10
 IDT_34C_B_ALARM_REPORT = struct.Struct("<BBBhh")  # opcode, bit, mode, high, low
+IDT_34C_B_ALARM_REPEAT = 0x01
+IDT_34C_B_ALARM_ONCE = 0x11
+IDT_34C_B_ALARM_REPEAT_MAX = 255  # minutes
+IDT_34C_B_ALARM_REPEAT_REPORT = struct.Struct("<BBB")  # opcode, mode, minutes
 IDT_34C_B_ALL_PROBES = 0x3F
 IDT_34C_B_CALIBRATION_MAX = 126  # °F x 10
 IDT_34C_B_TIMER_COUNT_UP = 0x80
@@ -315,6 +321,7 @@ class IDT34cBSettings:
     backlight_timeout: int | None = None
     firmware: str | None = None
     alarms: dict[int, IDT34cBProbeAlarm] = field(default_factory=dict)
+    alarm_repeat: int | None = None
     calibration: dict[int, float] = field(default_factory=dict)
     timers: dict[int, IDT34cBProbeTimer | None] = field(default_factory=dict)
     logging: bool | None = None
@@ -337,6 +344,8 @@ class IDT34cBSettings:
             IDT_34C_B_CMD_SET_SOUND: self._parse_sound,
             IDT_34C_B_CMD_GET_SOUND: self._parse_sound,
             IDT_34C_B_CMD_GET_FIRMWARE: self._parse_firmware,
+            IDT_34C_B_CMD_SET_ALARM_REPEAT: self._parse_alarm_repeat,
+            IDT_34C_B_CMD_GET_ALARM_REPEAT: self._parse_alarm_repeat,
             IDT_34C_B_CMD_SET_TIMER: self._parse_timer,
             IDT_34C_B_CMD_GET_TIMER: self._parse_timer,
             IDT_34C_B_CMD_TIMER_CANCELLED: self._parse_timer,
@@ -385,6 +394,18 @@ class IDT34cBSettings:
 
     def _parse_firmware(self, data: bytes) -> bool:
         self.firmware = data[1:].rstrip(b"\x00").decode("ascii", "replace")
+        return True
+
+    def _parse_alarm_repeat(self, data: bytes) -> bool:
+        if data[1] == IDT_34C_B_ALARM_ONCE:
+            self.alarm_repeat = 0
+        elif (
+            data[1] == IDT_34C_B_ALARM_REPEAT
+            and len(data) >= IDT_34C_B_ALARM_REPEAT_REPORT.size
+        ):
+            _, _, self.alarm_repeat = IDT_34C_B_ALARM_REPEAT_REPORT.unpack_from(data)
+        else:
+            return False
         return True
 
     def _parse_timer(self, data: bytes) -> bool:
@@ -1139,6 +1160,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
                 idt_34c_b_command(IDT_34C_B_CMD_GET_ALARM, bytes([1 << (probe - 1)]))
                 for probe in range(1, IDT_34C_B_PROBE_COUNT + 1)
             ),
+            idt_34c_b_command(IDT_34C_B_CMD_GET_ALARM_REPEAT),
             idt_34c_b_command(
                 IDT_34C_B_CMD_GET_CALIBRATION, bytes([(1 << IDT_34C_B_PROBE_COUNT) - 1])
             ),
@@ -1256,6 +1278,20 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         await self._async_idt_34c_b_write(payload)
         self._idt_34c_b_settings.alarms[probe] = IDT34cBProbeAlarm(low, high)
         self._async_idt_34c_b_settings_changed()
+
+    async def async_set_alarm_repeat(self, minutes: int) -> None:
+        """Repeat sounding alarms every ``minutes``; 0 sounds them once."""
+        if not 0 <= minutes <= IDT_34C_B_ALARM_REPEAT_MAX:
+            msg = f"Alarm repeat must be 0-{IDT_34C_B_ALARM_REPEAT_MAX}, got {minutes}"
+            raise ValueError(msg)
+        args = (
+            bytes([IDT_34C_B_ALARM_REPEAT, minutes])
+            if minutes
+            else bytes([IDT_34C_B_ALARM_ONCE])
+        )
+        await self._async_idt_34c_b_write(
+            idt_34c_b_command(IDT_34C_B_CMD_SET_ALARM_REPEAT, args)
+        )
 
     async def async_stop_alarm(self, probes: Iterable[int] | None = None) -> None:
         """Silence sounding alarms.

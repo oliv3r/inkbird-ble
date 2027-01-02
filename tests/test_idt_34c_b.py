@@ -477,6 +477,22 @@ async def test_idt_34c_b_probe_alarms() -> None:
 
 
 @pytest.mark.asyncio
+async def test_idt_34c_b_alarm_repeat() -> None:
+    """10 01 <minutes> repeats alarms, 10 11 sounds them once; 11 reports it."""
+    parser, writes = _connected_parser()
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    on_command(MagicMock(), bytearray.fromhex("110101"))  # captured
+    assert parser.settings.alarm_repeat == 1
+    on_command(MagicMock(), bytearray.fromhex("111100"))  # captured
+    assert parser.settings.alarm_repeat == 0
+    await parser.async_set_alarm_repeat(5)
+    await parser.async_set_alarm_repeat(0)
+    assert [w.hex() for w in writes] == ["10010500000000", "10110000000000"]
+    with pytest.raises(ValueError, match="repeat"):
+        await parser.async_set_alarm_repeat(256)
+
+
+@pytest.mark.asyncio
 async def test_idt_34c_b_stop_alarm() -> None:
     """Stopping an alarm sends 0d 3f, then 29 3f."""
     parser, writes = _connected_parser()
@@ -668,6 +684,7 @@ async def test_idt_34c_b_session_queries_settings() -> None:
     assert "06000000000000" in queries
     assert "08000000000000" in queries
     assert "0f000000000000" in queries
+    assert "11000000000000" in queries
     assert {
         "02010000000000",
         "02020000000000",
