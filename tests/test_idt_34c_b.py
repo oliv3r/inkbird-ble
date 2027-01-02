@@ -16,6 +16,7 @@ from inkbird_ble import (
     INKBIRDBluetoothDeviceData,
     INKBIRDNotConnectedError,
     Model,
+    Units,
 )
 from inkbird_ble.parser import IDT_34C_B_BATTERY_UUID
 
@@ -360,6 +361,33 @@ def _connected_parser() -> tuple[INKBIRDBluetoothDeviceData, list[bytes]]:
     return parser, writes
 
 
+def test_idt_34c_b_settings_subscription() -> None:
+    """Settings reports notify subscribers until they unsubscribe."""
+    parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
+    calls: list[None] = []
+    unsubscribe = parser.subscribe_settings(lambda: calls.append(None))
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    on_command(MagicMock(), bytearray.fromhex("0443"))
+    on_command(MagicMock(), bytearray.fromhex("fc00"))  # login ack: not a setting
+    assert len(calls) == 1
+    unsubscribe()
+    on_command(MagicMock(), bytearray.fromhex("0446"))
+    assert parser.settings.display_unit is Units.TEMP_FAHRENHEIT
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_idt_34c_b_display_unit() -> None:
+    """The display unit is reported and set with 03/04 43|46."""
+    parser, writes = _connected_parser()
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    on_command(MagicMock(), bytearray.fromhex("0443"))  # captured from a real unit
+    assert parser.settings.display_unit is Units.TEMP_CELSIUS
+    await parser.async_set_display_unit(Units.TEMP_CELSIUS)
+    await parser.async_set_display_unit(Units.TEMP_FAHRENHEIT)
+    assert [w.hex() for w in writes] == ["03430000000000", "03460000000000"]
+
+
 @pytest.mark.asyncio
 async def test_idt_34c_b_settings_need_a_connection() -> None:
     """Settings are refused while disconnected and for other models."""
@@ -434,6 +462,8 @@ async def test_idt_34c_b_session_queries_settings() -> None:
         elif data[0] == 0xFC:
             callbacks[str(uuid)](uuid, bytes.fromhex("fc00"))
             disconnected[0](client)
+        elif data[0] == 0x04:
+            callbacks[str(uuid)](uuid, bytes.fromhex("0443"))
 
     client = MagicMock(
         start_notify=start_notify_mock,
@@ -444,7 +474,10 @@ async def test_idt_34c_b_session_queries_settings() -> None:
 
     with patch("inkbird_ble.parser.asyncio.sleep", AsyncMock()):
         await parser._async_notify_action(client)  # noqa: SLF001
+    queries = [w.hex() for w in writes[2:]]
     assert [w[0] for w in writes[:2]] == [0xFB, 0xFC]
+    assert "04000000000000" in queries
+    assert parser.settings.display_unit is Units.TEMP_CELSIUS
     assert states[0] is True
     assert states[-1] is False
     assert parser.settings_available is False

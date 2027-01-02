@@ -52,6 +52,7 @@ must supply it (notify-only devices).
   pressed).
   While connected (`settings_available`), `settings` holds the unit's
   settings and `subscribe_settings()` reports changes:
+  - display unit: `async_set_display_unit()`
 
 ## Not supported
 

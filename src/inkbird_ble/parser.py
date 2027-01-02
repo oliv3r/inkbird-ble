@@ -227,15 +227,20 @@ IDT_34C_B_PROBE_COUNT = 4  # ff01 has 6 probe fields; 5 and 6 are unused
 IDT_34C_B_DATA_LENGTH = 13  # 6 probe fields (12 bytes) + 1 trailing status byte
 IDT_34C_B_COMMAND_UUID = UUID("0000ff02-0000-1000-8000-00805f9b34fb")  # commands
 IDT_34C_B_COMMAND_LENGTH = 7  # opcode + arguments (padded to this)
+IDT_34C_B_CMD_SET_UNIT = 0x03
+IDT_34C_B_CMD_GET_UNIT = 0x04
 IDT_34C_B_CMD_CHALLENGE = 0xFB
 IDT_34C_B_CMD_VERIFY = 0xFC
 IDT_34C_B_CMD_PAIR = 0xFD
+IDT_34C_B_UNIT_CELSIUS = 0x43
+IDT_34C_B_UNIT_FAHRENHEIT = 0x46
 IDT_34C_B_VERIFY_POLY = 0xD5
 IDT_34C_B_VERIFY_INIT = 0x00
 IDT_34C_B_CHALLENGE_POLY = 0x9B
 IDT_34C_B_CHALLENGE_INIT = 0xFF
 IDT_34C_B_LOGIN_TIMEOUT = 5.0
 IDT_34C_B_LOGIN_OK = bytes([0xFC, 0x00])
+IDT_34C_B_REPORT = struct.Struct("<BB")  # opcode, value
 IDT_34C_B_COMMAND_INTERVAL = 0.12
 IDT_34C_B_PAIR_TIMEOUT = 30.0
 
@@ -248,9 +253,21 @@ class INKBIRDNotConnectedError(Exception):
 class IDT34cBSettings:
     """Settings an IDT-34c-B reports on its ff02 command channel."""
 
-    def parse(self, data: bytes) -> bool:  # noqa: ARG002
+    display_unit: Units | None = None
+
+    def parse(self, data: bytes) -> bool:
         """Update from an ff02 report; return True if it was a settings report."""
-        return False
+        if len(data) < IDT_34C_B_REPORT.size:
+            return False
+        opcode, value = data[0], data[1]
+        if opcode in (IDT_34C_B_CMD_SET_UNIT, IDT_34C_B_CMD_GET_UNIT):
+            self.display_unit = {
+                IDT_34C_B_UNIT_CELSIUS: Units.TEMP_CELSIUS,
+                IDT_34C_B_UNIT_FAHRENHEIT: Units.TEMP_FAHRENHEIT,
+            }.get(value)
+        else:
+            return False
+        return True
 
 
 def _crc8(data: bytes, poly: int, init: int) -> int:
@@ -945,7 +962,9 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
 
     async def _async_idt_34c_b_query_settings(self) -> None:
         """Ask the unit to report its settings."""
-        queries: list[bytes] = []
+        queries: list[bytes] = [
+            idt_34c_b_command(IDT_34C_B_CMD_GET_UNIT),
+        ]
         for payload in queries:
             try:
                 await self._async_idt_34c_b_write(payload)
@@ -984,6 +1003,16 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         """Call ``callback`` when settings or their availability change."""
         self._idt_34c_b_settings_callbacks.append(callback)
         return lambda: self._idt_34c_b_settings_callbacks.remove(callback)
+
+    async def async_set_display_unit(self, unit: Units) -> None:
+        """Set the unit shown on the display. Readings are unaffected."""
+        code = {
+            Units.TEMP_CELSIUS: IDT_34C_B_UNIT_CELSIUS,
+            Units.TEMP_FAHRENHEIT: IDT_34C_B_UNIT_FAHRENHEIT,
+        }[unit]
+        await self._async_idt_34c_b_write(
+            idt_34c_b_command(IDT_34C_B_CMD_SET_UNIT, bytes([code]))
+        )
 
     @property
     def pairing_required(self) -> bool:
