@@ -417,6 +417,22 @@ async def test_idt_34c_b_sound() -> None:
 
 
 @pytest.mark.asyncio
+async def test_idt_34c_b_backlight_brightness() -> None:
+    """Brightness levels 1-99 are reported with 05/06 and set with 05."""
+    parser, writes = _connected_parser()
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    on_command(MagicMock(), bytearray.fromhex("0632"))
+    assert parser.settings.backlight_brightness == 50
+    on_command(MagicMock(), bytearray.fromhex("0600"))  # out of range: ignored
+    assert parser.settings.backlight_brightness == 50
+    await parser.async_set_backlight_brightness(80)
+    assert [w.hex() for w in writes] == ["05500000000000"]
+    for level in (0, 100):  # the unit refuses both
+        with pytest.raises(ValueError, match="Brightness"):
+            await parser.async_set_backlight_brightness(level)
+
+
+@pytest.mark.asyncio
 async def test_idt_34c_b_pairing_required() -> None:
     """A refused login is reported; a pairing request then sends fd."""
     parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
@@ -492,6 +508,7 @@ async def test_idt_34c_b_session_queries_settings() -> None:
     assert [w[0] for w in writes[:2]] == [0xFB, 0xFC]
     assert "04000000000000" in queries
     assert "0c000000000000" in queries
+    assert "06000000000000" in queries
     assert parser.settings.display_unit is Units.TEMP_CELSIUS
     assert states[0] is True
     assert states[-1] is False

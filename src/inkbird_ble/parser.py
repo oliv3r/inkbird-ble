@@ -229,6 +229,8 @@ IDT_34C_B_COMMAND_UUID = UUID("0000ff02-0000-1000-8000-00805f9b34fb")  # command
 IDT_34C_B_COMMAND_LENGTH = 7  # opcode + arguments (padded to this)
 IDT_34C_B_CMD_SET_UNIT = 0x03
 IDT_34C_B_CMD_GET_UNIT = 0x04
+IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS = 0x05
+IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS = 0x06
 IDT_34C_B_CMD_SET_SOUND = 0x0B
 IDT_34C_B_CMD_GET_SOUND = 0x0C
 IDT_34C_B_CMD_CHALLENGE = 0xFB
@@ -238,6 +240,8 @@ IDT_34C_B_UNIT_CELSIUS = 0x43
 IDT_34C_B_UNIT_FAHRENHEIT = 0x46
 IDT_34C_B_SOUND_ON = 0x5A
 IDT_34C_B_SOUND_OFF = 0x11
+IDT_34C_B_BACKLIGHT_BRIGHTNESS_MIN = 1  # 0 is refused
+IDT_34C_B_BACKLIGHT_BRIGHTNESS_MAX = 99  # 100 is refused
 IDT_34C_B_VERIFY_POLY = 0xD5
 IDT_34C_B_VERIFY_INIT = 0x00
 IDT_34C_B_CHALLENGE_POLY = 0x9B
@@ -259,6 +263,7 @@ class IDT34cBSettings:
 
     display_unit: Units | None = None
     sound: bool | None = None
+    backlight_brightness: int | None = None
 
     def parse(self, data: bytes) -> bool:
         """Update from an ff02 report; return True if it was a settings report."""
@@ -274,6 +279,17 @@ class IDT34cBSettings:
             self.sound = {IDT_34C_B_SOUND_ON: True, IDT_34C_B_SOUND_OFF: False}.get(
                 value
             )
+        elif opcode in (
+            IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS,
+            IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS,
+        ):
+            if (
+                not IDT_34C_B_BACKLIGHT_BRIGHTNESS_MIN
+                <= value
+                <= IDT_34C_B_BACKLIGHT_BRIGHTNESS_MAX
+            ):
+                return False
+            self.backlight_brightness = value
         else:
             return False
         return True
@@ -974,6 +990,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         queries: list[bytes] = [
             idt_34c_b_command(IDT_34C_B_CMD_GET_UNIT),
             idt_34c_b_command(IDT_34C_B_CMD_GET_SOUND),
+            idt_34c_b_command(IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS),
         ]
         for payload in queries:
             try:
@@ -1029,6 +1046,22 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         code = IDT_34C_B_SOUND_ON if enabled else IDT_34C_B_SOUND_OFF
         await self._async_idt_34c_b_write(
             idt_34c_b_command(IDT_34C_B_CMD_SET_SOUND, bytes([code]))
+        )
+
+    async def async_set_backlight_brightness(self, level: int) -> None:
+        """Set the raw backlight brightness level (1-99)."""
+        if (
+            not IDT_34C_B_BACKLIGHT_BRIGHTNESS_MIN
+            <= level
+            <= IDT_34C_B_BACKLIGHT_BRIGHTNESS_MAX
+        ):
+            msg = (
+                f"Brightness must be {IDT_34C_B_BACKLIGHT_BRIGHTNESS_MIN}-"
+                f"{IDT_34C_B_BACKLIGHT_BRIGHTNESS_MAX}, got {level}"
+            )
+            raise ValueError(msg)
+        await self._async_idt_34c_b_write(
+            idt_34c_b_command(IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS, bytes([level]))
         )
 
     @property
