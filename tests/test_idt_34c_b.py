@@ -375,6 +375,44 @@ async def test_idt_34c_b_settings_need_a_connection() -> None:
 
 
 @pytest.mark.asyncio
+async def test_idt_34c_b_pairing_required() -> None:
+    """A refused login is reported; a pairing request then sends fd."""
+    parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
+    calls: list[bool] = []
+    parser.subscribe_settings(lambda: calls.append(parser.pairing_required))
+    client, _ = _login_client({0xFB: "fb59162a364ecc"})
+    start_session = parser._async_idt_34c_b_start_session  # noqa: SLF001
+    with patch("inkbird_ble.parser.IDT_34C_B_LOGIN_TIMEOUT", 0.01):
+        await start_session(client)
+    assert parser.pairing_required is True
+    assert parser.settings_available is False
+    assert calls == [True]
+    parser.request_pairing()
+    client, writes = _login_client({0xFD: "fd"})  # captured from a real unit
+    with patch("inkbird_ble.parser.asyncio.sleep", AsyncMock()):
+        await start_session(client)
+    assert writes[0] == bytes.fromhex("fd000000000000")
+    assert 0xFB not in [w[0] for w in writes]
+    assert parser.pairing_required is False
+    assert parser.settings_available is True
+
+
+@pytest.mark.asyncio
+async def test_idt_34c_b_pairing_not_confirmed() -> None:
+    """fd fe (refused) or no reply (button not pressed) keeps it unpaired."""
+    parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
+    start_session = parser._async_idt_34c_b_start_session  # noqa: SLF001
+    parser.request_pairing()
+    client, _ = _login_client({0xFD: "fdfe"})  # captured from a logged-in unit
+    await start_session(client)
+    assert parser.settings_available is False
+    client, _ = _login_client({})
+    with patch("inkbird_ble.parser.IDT_34C_B_PAIR_TIMEOUT", 0.01):
+        await start_session(client)
+    assert parser.settings_available is False
+
+
+@pytest.mark.asyncio
 async def test_idt_34c_b_session_queries_settings() -> None:
     """After login the unit is asked for its settings; disconnect clears it."""
     parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)

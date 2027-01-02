@@ -229,6 +229,7 @@ IDT_34C_B_COMMAND_UUID = UUID("0000ff02-0000-1000-8000-00805f9b34fb")  # command
 IDT_34C_B_COMMAND_LENGTH = 7  # opcode + arguments (padded to this)
 IDT_34C_B_CMD_CHALLENGE = 0xFB
 IDT_34C_B_CMD_VERIFY = 0xFC
+IDT_34C_B_CMD_PAIR = 0xFD
 IDT_34C_B_VERIFY_POLY = 0xD5
 IDT_34C_B_VERIFY_INIT = 0x00
 IDT_34C_B_CHALLENGE_POLY = 0x9B
@@ -236,6 +237,7 @@ IDT_34C_B_CHALLENGE_INIT = 0xFF
 IDT_34C_B_LOGIN_TIMEOUT = 5.0
 IDT_34C_B_LOGIN_OK = bytes([0xFC, 0x00])
 IDT_34C_B_COMMAND_INTERVAL = 0.12
+IDT_34C_B_PAIR_TIMEOUT = 30.0
 
 
 class INKBIRDNotConnectedError(Exception):
@@ -717,6 +719,8 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         self._notify_task: asyncio.Task[None] | None = None
         self._idt_34c_b_client: BleakClientWithServiceCache | None = None
         self._idt_34c_b_pending: dict[int, asyncio.Future[bytes]] = {}
+        self._idt_34c_b_pair_requested = False
+        self._idt_34c_b_pairing_required = False
         self._idt_34c_b_settings = IDT34cBSettings()
         self._idt_34c_b_settings_callbacks: list[Callable[[], None]] = []
         self._idt_34c_b_write_lock = asyncio.Lock()
@@ -829,9 +833,15 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
     async def _async_idt_34c_b_start_session(
         self, client: BleakClientWithServiceCache
     ) -> None:
-        """Log in, then make settings available and query them."""
-        if not await self._async_idt_34c_b_login(client):
+        """Log in (or pair), then make settings available and query them."""
+        if self._idt_34c_b_pair_requested:
+            authorised = await self._async_idt_34c_b_pair(client)
+        else:
+            authorised = await self._async_idt_34c_b_login(client)
+        if not authorised:
             return
+        self._idt_34c_b_pair_requested = False
+        self._idt_34c_b_pairing_required = False
         self._idt_34c_b_client = client
         self._async_idt_34c_b_settings_changed()
         await self._async_idt_34c_b_query_settings()
@@ -847,7 +857,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         Without this the unit never streams ff01 and drops the link after a
         minute or two. The handshake: request a challenge with ``fb``, answer
         it with ``fc`` + a time-derived code, and the unit acknowledges with
-        ``fc 00``.
+        ``fc 00``. A unit that ignores the answer needs pairing first.
         """
         try:
             await client.start_notify(
@@ -872,22 +882,50 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
             return False
         if reply != IDT_34C_B_LOGIN_OK:
             _LOGGER.debug("IDT-34c-B login refused: %s", reply.hex())
+            self._idt_34c_b_pairing_required = True
+            self._async_idt_34c_b_settings_changed()
             return False
         _LOGGER.debug("IDT-34c-B login succeeded")
         return True
+
+    async def _async_idt_34c_b_pair(self, client: BleakClientWithServiceCache) -> bool:
+        """Pair on ff02: send ``fd`` and wait for the power-button press.
+
+        The BL indicator blinks until the button is pressed, then the unit
+        answers a bare ``fd`` and streams without a login.
+        """
+        _LOGGER.debug("IDT-34c-B pairing: press the power button")
+        try:
+            await client.start_notify(
+                IDT_34C_B_COMMAND_UUID, self._idt_34c_b_on_command
+            )
+            reply = await self._async_idt_34c_b_request(
+                client,
+                idt_34c_b_command(IDT_34C_B_CMD_PAIR),
+                IDT_34C_B_CMD_PAIR,
+                IDT_34C_B_PAIR_TIMEOUT,
+            )
+        except (BleakError, TimeoutError) as err:
+            _LOGGER.debug("IDT-34c-B pairing failed: %s", err)
+            return False
+        _LOGGER.debug("IDT-34c-B pairing reply: %s", reply.hex())
+        return reply == bytes([IDT_34C_B_CMD_PAIR])
 
     async def _async_idt_34c_b_request(
         self,
         client: BleakClientWithServiceCache,
         payload: bytes,
         reply: int,
+        timeout: float | None = None,
     ) -> bytes:
         """Write an ff02 command and wait for the reply with opcode ``reply``."""
         future: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
         self._idt_34c_b_pending[reply] = future
         try:
             await client.write_gatt_char(IDT_34C_B_COMMAND_UUID, payload)
-            async with asyncio.timeout(IDT_34C_B_LOGIN_TIMEOUT):
+            async with asyncio.timeout(
+                IDT_34C_B_LOGIN_TIMEOUT if timeout is None else timeout
+            ):
                 return await future
         finally:
             self._idt_34c_b_pending.pop(reply, None)
@@ -946,6 +984,19 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         """Call ``callback`` when settings or their availability change."""
         self._idt_34c_b_settings_callbacks.append(callback)
         return lambda: self._idt_34c_b_settings_callbacks.remove(callback)
+
+    @property
+    def pairing_required(self) -> bool:
+        """Return True if the unit refused the login and needs pairing."""
+        return self._idt_34c_b_pairing_required
+
+    def request_pairing(self, requested: bool = True) -> None:
+        """Pair on the next connection instead of logging in.
+
+        The unit's BL indicator blinks until its power button is pressed.
+        Only pair when the user asks for it or the login is refused.
+        """
+        self._idt_34c_b_pair_requested = requested
 
     def _notify_callback(
         self, sender: BleakGATTCharacteristic, data: bytearray

@@ -46,6 +46,10 @@ must supply it (notify-only devices).
   by local name; its `ff01` characteristic streams all probe temperatures
   in a single notification. It only streams after a login on its `ff02`
   command channel, which is handled transparently.
+  If the unit ignores the login, `pairing_required` turns true, and
+  `request_pairing()` runs the button-press pairing on the next
+  connection instead (the BL indicator blinks until the power button is
+  pressed).
   While connected (`settings_available`), `settings` holds the unit's
   settings and `subscribe_settings()` reports changes:
 
