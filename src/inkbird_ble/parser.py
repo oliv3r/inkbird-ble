@@ -229,11 +229,15 @@ IDT_34C_B_COMMAND_UUID = UUID("0000ff02-0000-1000-8000-00805f9b34fb")  # command
 IDT_34C_B_COMMAND_LENGTH = 7  # opcode + arguments (padded to this)
 IDT_34C_B_CMD_SET_UNIT = 0x03
 IDT_34C_B_CMD_GET_UNIT = 0x04
+IDT_34C_B_CMD_SET_SOUND = 0x0B
+IDT_34C_B_CMD_GET_SOUND = 0x0C
 IDT_34C_B_CMD_CHALLENGE = 0xFB
 IDT_34C_B_CMD_VERIFY = 0xFC
 IDT_34C_B_CMD_PAIR = 0xFD
 IDT_34C_B_UNIT_CELSIUS = 0x43
 IDT_34C_B_UNIT_FAHRENHEIT = 0x46
+IDT_34C_B_SOUND_ON = 0x5A
+IDT_34C_B_SOUND_OFF = 0x11
 IDT_34C_B_VERIFY_POLY = 0xD5
 IDT_34C_B_VERIFY_INIT = 0x00
 IDT_34C_B_CHALLENGE_POLY = 0x9B
@@ -254,6 +258,7 @@ class IDT34cBSettings:
     """Settings an IDT-34c-B reports on its ff02 command channel."""
 
     display_unit: Units | None = None
+    sound: bool | None = None
 
     def parse(self, data: bytes) -> bool:
         """Update from an ff02 report; return True if it was a settings report."""
@@ -265,6 +270,10 @@ class IDT34cBSettings:
                 IDT_34C_B_UNIT_CELSIUS: Units.TEMP_CELSIUS,
                 IDT_34C_B_UNIT_FAHRENHEIT: Units.TEMP_FAHRENHEIT,
             }.get(value)
+        elif opcode in (IDT_34C_B_CMD_SET_SOUND, IDT_34C_B_CMD_GET_SOUND):
+            self.sound = {IDT_34C_B_SOUND_ON: True, IDT_34C_B_SOUND_OFF: False}.get(
+                value
+            )
         else:
             return False
         return True
@@ -964,6 +973,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         """Ask the unit to report its settings."""
         queries: list[bytes] = [
             idt_34c_b_command(IDT_34C_B_CMD_GET_UNIT),
+            idt_34c_b_command(IDT_34C_B_CMD_GET_SOUND),
         ]
         for payload in queries:
             try:
@@ -1012,6 +1022,13 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         }[unit]
         await self._async_idt_34c_b_write(
             idt_34c_b_command(IDT_34C_B_CMD_SET_UNIT, bytes([code]))
+        )
+
+    async def async_set_sound(self, enabled: bool) -> None:
+        """Turn the buzzer on or off."""
+        code = IDT_34C_B_SOUND_ON if enabled else IDT_34C_B_SOUND_OFF
+        await self._async_idt_34c_b_write(
+            idt_34c_b_command(IDT_34C_B_CMD_SET_SOUND, bytes([code]))
         )
 
     @property

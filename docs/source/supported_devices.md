@@ -53,6 +53,7 @@ must supply it (notify-only devices).
   While connected (`settings_available`), `settings` holds the unit's
   settings and `subscribe_settings()` reports changes:
   - display unit: `async_set_display_unit()`
+  - sound: `async_set_sound()`
 
 ## Not supported
 

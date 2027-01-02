@@ -403,6 +403,20 @@ async def test_idt_34c_b_settings_need_a_connection() -> None:
 
 
 @pytest.mark.asyncio
+async def test_idt_34c_b_sound() -> None:
+    """Sound is 5a (on) or 11 (muted), reported with 0b/0c."""
+    parser, writes = _connected_parser()
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    on_command(MagicMock(), bytearray.fromhex("0c11"))
+    assert parser.settings.sound is False
+    on_command(MagicMock(), bytearray.fromhex("0c5a"))  # a beeping real unit
+    assert parser.settings.sound is True
+    await parser.async_set_sound(True)
+    await parser.async_set_sound(False)
+    assert [w.hex() for w in writes] == ["0b5a0000000000", "0b110000000000"]
+
+
+@pytest.mark.asyncio
 async def test_idt_34c_b_pairing_required() -> None:
     """A refused login is reported; a pairing request then sends fd."""
     parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
@@ -477,6 +491,7 @@ async def test_idt_34c_b_session_queries_settings() -> None:
     queries = [w.hex() for w in writes[2:]]
     assert [w[0] for w in writes[:2]] == [0xFB, 0xFC]
     assert "04000000000000" in queries
+    assert "0c000000000000" in queries
     assert parser.settings.display_unit is Units.TEMP_CELSIUS
     assert states[0] is True
     assert states[-1] is False
