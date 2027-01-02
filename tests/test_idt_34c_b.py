@@ -447,6 +447,14 @@ async def test_idt_34c_b_backlight_timeout() -> None:
         await parser.async_set_backlight_timeout(0)
 
 
+def test_idt_34c_b_firmware() -> None:
+    """0f reports the firmware version as ASCII."""
+    parser, _ = _connected_parser()
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    on_command(MagicMock(), bytearray.fromhex("0f56312e332e32"))  # captured
+    assert parser.settings.firmware == "V1.3.2"
+
+
 @pytest.mark.asyncio
 async def test_idt_34c_b_probe_alarms() -> None:
     """Probe alarms are °F x 10 with mode bits 0x10 (high) and 0x01 (low)."""
@@ -659,6 +667,7 @@ async def test_idt_34c_b_session_queries_settings() -> None:
     assert "0c000000000000" in queries
     assert "06000000000000" in queries
     assert "08000000000000" in queries
+    assert "0f000000000000" in queries
     assert {
         "02010000000000",
         "02020000000000",

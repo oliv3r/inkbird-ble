@@ -242,6 +242,7 @@ IDT_34C_B_CMD_GET_CALIBRATION = 0x0A
 IDT_34C_B_CMD_SET_SOUND = 0x0B
 IDT_34C_B_CMD_GET_SOUND = 0x0C
 IDT_34C_B_CMD_STOP_ALARM = 0x0D
+IDT_34C_B_CMD_GET_FIRMWARE = 0x0F
 IDT_34C_B_CMD_TIME_SYNC = 0x19
 IDT_34C_B_CMD_SET_TIMER = 0x25
 IDT_34C_B_CMD_GET_TIMER = 0x26
@@ -312,6 +313,7 @@ class IDT34cBSettings:
     sound: bool | None = None
     backlight_brightness: int | None = None
     backlight_timeout: int | None = None
+    firmware: str | None = None
     alarms: dict[int, IDT34cBProbeAlarm] = field(default_factory=dict)
     calibration: dict[int, float] = field(default_factory=dict)
     timers: dict[int, IDT34cBProbeTimer | None] = field(default_factory=dict)
@@ -334,6 +336,7 @@ class IDT34cBSettings:
             IDT_34C_B_CMD_GET_CALIBRATION: self._parse_calibration,
             IDT_34C_B_CMD_SET_SOUND: self._parse_sound,
             IDT_34C_B_CMD_GET_SOUND: self._parse_sound,
+            IDT_34C_B_CMD_GET_FIRMWARE: self._parse_firmware,
             IDT_34C_B_CMD_SET_TIMER: self._parse_timer,
             IDT_34C_B_CMD_GET_TIMER: self._parse_timer,
             IDT_34C_B_CMD_TIMER_CANCELLED: self._parse_timer,
@@ -378,6 +381,10 @@ class IDT34cBSettings:
 
     def _parse_sound(self, data: bytes) -> bool:
         self.sound = {IDT_34C_B_SOUND_ON: True, IDT_34C_B_SOUND_OFF: False}.get(data[1])
+        return True
+
+    def _parse_firmware(self, data: bytes) -> bool:
+        self.firmware = data[1:].rstrip(b"\x00").decode("ascii", "replace")
         return True
 
     def _parse_timer(self, data: bytes) -> bool:
@@ -1127,6 +1134,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
             idt_34c_b_command(IDT_34C_B_CMD_GET_SOUND),
             idt_34c_b_command(IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS),
             idt_34c_b_command(IDT_34C_B_CMD_GET_BACKLIGHT_TIMEOUT),
+            idt_34c_b_command(IDT_34C_B_CMD_GET_FIRMWARE),
             *(
                 idt_34c_b_command(IDT_34C_B_CMD_GET_ALARM, bytes([1 << (probe - 1)]))
                 for probe in range(1, IDT_34C_B_PROBE_COUNT + 1)
