@@ -201,11 +201,11 @@ INT_11I_B_FULL_READ_LEN = 4
 INT_11I_B_STATION_BATTERY_INDEX = 2
 INT_11I_B_PROBE_BATTERY_INDEX = 3
 
-# IDT-34c-B notify support. This 6-probe BBQ thermometer (a Tuya-based device,
+# IDT-34c-B notify support. This 4-probe BBQ thermometer (a Tuya-based device,
 # MAC prefix A4:C1:38) carries no readings in its advertisement — it only
 # advertises its local name and the ff00 service UUID — so it must be matched
 # by name (see ``NO_ADV_NOTIFY_NAMES``) and read over a GATT notify
-# subscription. The ff01 characteristic broadcasts all six probe temperatures
+# subscription. The ff01 characteristic broadcasts six probe fields
 # at once as signed little-endian int16 Fahrenheit x 10, followed by a single
 # trailing status byte (13 bytes total); 0x7FFE marks an unplugged probe. The
 # standard 2a19 battery characteristic carries the battery percentage in byte
@@ -222,8 +222,8 @@ IDT_34C_B_SERVICE_UUID = UUID("0000ff00-0000-1000-8000-00805f9b34fb")
 IDT_34C_B_NOTIFY_UUID = UUID("0000ff01-0000-1000-8000-00805f9b34fb")
 IDT_34C_B_BATTERY_UUID = UUID("00002a19-0000-1000-8000-00805f9b34fb")
 IDT_34C_B_NO_PROBE = 0x7FFE
-IDT_34C_B_PROBE_COUNT = 6
-IDT_34C_B_DATA_LENGTH = 13  # 6 probes (12 bytes) + 1 trailing status byte
+IDT_34C_B_PROBE_COUNT = 4  # ff01 has 6 probe fields; 5 and 6 are unused
+IDT_34C_B_DATA_LENGTH = 13  # 6 probe fields (12 bytes) + 1 trailing status byte
 
 MODEL_INFO = {
     Model.IBBQ_1: ModelInfo(
@@ -439,7 +439,7 @@ MODEL_INFO = {
         name="IDT-34c-B",
         model_type=ModelType.SENSOR,
         local_name="idt-34c-b",
-        # No usable advertisement payload — the six probe temperatures arrive
+        # No usable advertisement payload — the probe temperatures arrive
         # over the ff01 notify characteristic. message_length=0 keeps it out of
         # the adv length / poll dispatch sets; it is matched by name via
         # NO_ADV_NOTIFY_NAMES before the manufacturer-data guard in
@@ -913,7 +913,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
     ) -> None:
         """Parse an IDT-34c-B notification.
 
-        The ff01 characteristic broadcasts all six probe temperatures at once
+        The ff01 characteristic broadcasts six probe fields at once
         as signed little-endian int16 Fahrenheit x 10, followed by a single
         trailing status byte (13 bytes total). 0x7FFE marks an unplugged probe,
         which is reported as ``None`` so a removed probe clears its sensor

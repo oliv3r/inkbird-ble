@@ -108,8 +108,8 @@ async def test_notify_idt_34c_b_temperature_decode() -> None:
     assert values["temperature_probe_2"] is None
     assert values["temperature_probe_3"] is None
     assert values["temperature_probe_4"] == 32.4
-    assert values["temperature_probe_5"] is None
-    assert values["temperature_probe_6"] is None
+    assert "temperature_probe_5" not in values
+    assert "temperature_probe_6" not in values
     assert values["battery"] == 85
 
 
