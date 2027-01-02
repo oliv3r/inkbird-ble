@@ -13,7 +13,7 @@ import contextlib
 import logging
 import struct
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, StrEnum, auto
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -227,6 +227,8 @@ IDT_34C_B_PROBE_COUNT = 4  # ff01 has 6 probe fields; 5 and 6 are unused
 IDT_34C_B_DATA_LENGTH = 13  # 6 probe fields (12 bytes) + 1 trailing status byte
 IDT_34C_B_COMMAND_UUID = UUID("0000ff02-0000-1000-8000-00805f9b34fb")  # commands
 IDT_34C_B_COMMAND_LENGTH = 7  # opcode + arguments (padded to this)
+IDT_34C_B_CMD_SET_ALARM = 0x01
+IDT_34C_B_CMD_GET_ALARM = 0x02
 IDT_34C_B_CMD_SET_UNIT = 0x03
 IDT_34C_B_CMD_GET_UNIT = 0x04
 IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS = 0x05
@@ -242,6 +244,9 @@ IDT_34C_B_SOUND_ON = 0x5A
 IDT_34C_B_SOUND_OFF = 0x11
 IDT_34C_B_BACKLIGHT_BRIGHTNESS_MIN = 1  # 0 is refused
 IDT_34C_B_BACKLIGHT_BRIGHTNESS_MAX = 99  # 100 is refused
+IDT_34C_B_ALARM_LOW = 0x01
+IDT_34C_B_ALARM_HIGH = 0x10
+IDT_34C_B_ALARM_REPORT = struct.Struct("<BBBhh")  # opcode, bit, mode, high, low
 IDT_34C_B_VERIFY_POLY = 0xD5
 IDT_34C_B_VERIFY_INIT = 0x00
 IDT_34C_B_CHALLENGE_POLY = 0x9B
@@ -258,12 +263,21 @@ class INKBIRDNotConnectedError(Exception):
 
 
 @dataclass
+class IDT34cBProbeAlarm:
+    """A probe's alarm thresholds in °F; ``None`` means that side is off."""
+
+    low: float | None = None
+    high: float | None = None
+
+
+@dataclass
 class IDT34cBSettings:
     """Settings an IDT-34c-B reports on its ff02 command channel."""
 
     display_unit: Units | None = None
     sound: bool | None = None
     backlight_brightness: int | None = None
+    alarms: dict[int, IDT34cBProbeAlarm] = field(default_factory=dict)
 
     def parse(self, data: bytes) -> bool:
         """Update from an ff02 report; return True if it was a settings report."""
@@ -290,6 +304,15 @@ class IDT34cBSettings:
             ):
                 return False
             self.backlight_brightness = value
+        elif opcode in (IDT_34C_B_CMD_SET_ALARM, IDT_34C_B_CMD_GET_ALARM):
+            if len(data) < IDT_34C_B_ALARM_REPORT.size or value == 0:
+                return False
+            probe = value.bit_length()
+            _, _, mode, high, low = IDT_34C_B_ALARM_REPORT.unpack_from(data)
+            self.alarms[probe] = IDT34cBProbeAlarm(
+                low=low / 10 if mode & IDT_34C_B_ALARM_LOW else None,
+                high=high / 10 if mode & IDT_34C_B_ALARM_HIGH else None,
+            )
         else:
             return False
         return True
@@ -991,6 +1014,10 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
             idt_34c_b_command(IDT_34C_B_CMD_GET_UNIT),
             idt_34c_b_command(IDT_34C_B_CMD_GET_SOUND),
             idt_34c_b_command(IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS),
+            *(
+                idt_34c_b_command(IDT_34C_B_CMD_GET_ALARM, bytes([1 << (probe - 1)]))
+                for probe in range(1, IDT_34C_B_PROBE_COUNT + 1)
+            ),
         ]
         for payload in queries:
             try:
@@ -1063,6 +1090,30 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         await self._async_idt_34c_b_write(
             idt_34c_b_command(IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS, bytes([level]))
         )
+
+    async def async_set_probe_alarm(
+        self, probe: int, low: float | None, high: float | None
+    ) -> None:
+        """Set a probe's low/high alarm in °F; ``None`` disables that side."""
+        if not 1 <= probe <= IDT_34C_B_PROBE_COUNT:
+            msg = f"Probe must be 1-{IDT_34C_B_PROBE_COUNT}, got {probe}"
+            raise ValueError(msg)
+        mode = (IDT_34C_B_ALARM_LOW if low is not None else 0) | (
+            IDT_34C_B_ALARM_HIGH if high is not None else 0
+        )
+        payload = struct.pack(
+            "<BBBhhBB",
+            IDT_34C_B_CMD_SET_ALARM,
+            1 << (probe - 1),
+            mode,
+            round(high * 10) if high is not None else 0,
+            round(low * 10) if low is not None else 0,
+            0,  # preset ("doneness") index, unused
+            0,  # food icon, unused
+        )
+        await self._async_idt_34c_b_write(payload)
+        self._idt_34c_b_settings.alarms[probe] = IDT34cBProbeAlarm(low, high)
+        self._async_idt_34c_b_settings_changed()
 
     @property
     def pairing_required(self) -> bool:

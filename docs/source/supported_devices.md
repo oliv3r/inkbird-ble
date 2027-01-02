@@ -55,6 +55,7 @@ must supply it (notify-only devices).
   - display unit: `async_set_display_unit()`
   - sound: `async_set_sound()`
   - backlight brightness (1-99): `async_set_backlight_brightness()`
+  - probe high/low alarms in °F: `async_set_probe_alarm()`
 
 ## Not supported
 

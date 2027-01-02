@@ -13,6 +13,7 @@ from bluetooth_data_tools import monotonic_time_coarse
 from habluetooth import BluetoothServiceInfoBleak
 
 from inkbird_ble import (
+    IDT34cBProbeAlarm,
     INKBIRDBluetoothDeviceData,
     INKBIRDNotConnectedError,
     Model,
@@ -433,6 +434,27 @@ async def test_idt_34c_b_backlight_brightness() -> None:
 
 
 @pytest.mark.asyncio
+async def test_idt_34c_b_probe_alarms() -> None:
+    """Probe alarms are °F x 10 with mode bits 0x10 (high) and 0x01 (low)."""
+    parser, writes = _connected_parser()
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    # probe 2: high 165.0 F and low 100.0 F both enabled
+    on_command(MagicMock(), bytearray.fromhex("0202117206e8030000"))
+    assert parser.settings.alarms[2] == IDT34cBProbeAlarm(low=100.0, high=165.0)
+    on_command(MagicMock(), bytearray.fromhex("010110720600000000"))
+    assert parser.settings.alarms[1] == IDT34cBProbeAlarm(low=None, high=165.0)
+    await parser.async_set_probe_alarm(3, None, 165.2)
+    await parser.async_set_probe_alarm(1, None, None)
+    assert [w.hex() for w in writes] == [
+        "010410740600000000",
+        "010100000000000000",
+    ]
+    assert parser.settings.alarms[3] == IDT34cBProbeAlarm(low=None, high=165.2)
+    with pytest.raises(ValueError, match="Probe"):
+        await parser.async_set_probe_alarm(5, None, 160.0)
+
+
+@pytest.mark.asyncio
 async def test_idt_34c_b_pairing_required() -> None:
     """A refused login is reported; a pairing request then sends fd."""
     parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
@@ -509,6 +531,12 @@ async def test_idt_34c_b_session_queries_settings() -> None:
     assert "04000000000000" in queries
     assert "0c000000000000" in queries
     assert "06000000000000" in queries
+    assert {
+        "02010000000000",
+        "02020000000000",
+        "02040000000000",
+        "02080000000000",
+    } <= set(queries)
     assert parser.settings.display_unit is Units.TEMP_CELSIUS
     assert states[0] is True
     assert states[-1] is False
