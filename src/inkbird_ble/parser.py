@@ -233,6 +233,8 @@ IDT_34C_B_CMD_SET_UNIT = 0x03
 IDT_34C_B_CMD_GET_UNIT = 0x04
 IDT_34C_B_CMD_SET_BACKLIGHT_BRIGHTNESS = 0x05
 IDT_34C_B_CMD_GET_BACKLIGHT_BRIGHTNESS = 0x06
+IDT_34C_B_CMD_SET_CALIBRATION = 0x09
+IDT_34C_B_CMD_GET_CALIBRATION = 0x0A
 IDT_34C_B_CMD_SET_SOUND = 0x0B
 IDT_34C_B_CMD_GET_SOUND = 0x0C
 IDT_34C_B_CMD_STOP_ALARM = 0x0D
@@ -250,6 +252,7 @@ IDT_34C_B_ALARM_LOW = 0x01
 IDT_34C_B_ALARM_HIGH = 0x10
 IDT_34C_B_ALARM_REPORT = struct.Struct("<BBBhh")  # opcode, bit, mode, high, low
 IDT_34C_B_ALL_PROBES = 0x3F
+IDT_34C_B_CALIBRATION_MAX = 126  # °F x 10
 IDT_34C_B_VERIFY_POLY = 0xD5
 IDT_34C_B_VERIFY_INIT = 0x00
 IDT_34C_B_CHALLENGE_POLY = 0x9B
@@ -282,6 +285,7 @@ class IDT34cBSettings:
     sound: bool | None = None
     backlight_brightness: int | None = None
     alarms: dict[int, IDT34cBProbeAlarm] = field(default_factory=dict)
+    calibration: dict[int, float] = field(default_factory=dict)
 
     def parse(self, data: bytes) -> bool:
         """Update from an ff02 report; return True if it was a settings report."""
@@ -317,9 +321,18 @@ class IDT34cBSettings:
                 low=low / 10 if mode & IDT_34C_B_ALARM_LOW else None,
                 high=high / 10 if mode & IDT_34C_B_ALARM_HIGH else None,
             )
+        elif opcode in (IDT_34C_B_CMD_SET_CALIBRATION, IDT_34C_B_CMD_GET_CALIBRATION):
+            self._parse_calibration(data)
         else:
             return False
         return True
+
+    def _parse_calibration(self, data: bytes) -> None:
+        """Parse ``0a <probe bits> <offset per probe>``, offsets in °F x 10."""
+        for probe in range(1, IDT_34C_B_PROBE_COUNT + 1):
+            if data[1] & (1 << (probe - 1)) and len(data) > (probe + 1):
+                offset = struct.unpack_from("b", data, probe + 1)[0]
+                self.calibration[probe] = offset / 10
 
 
 def _crc8(data: bytes, poly: int, init: int) -> int:
@@ -1022,6 +1035,9 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
                 idt_34c_b_command(IDT_34C_B_CMD_GET_ALARM, bytes([1 << (probe - 1)]))
                 for probe in range(1, IDT_34C_B_PROBE_COUNT + 1)
             ),
+            idt_34c_b_command(
+                IDT_34C_B_CMD_GET_CALIBRATION, bytes([(1 << IDT_34C_B_PROBE_COUNT) - 1])
+            ),
         ]
         for payload in queries:
             try:
@@ -1146,6 +1162,23 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         await self._async_idt_34c_b_write(
             idt_34c_b_command(IDT_34C_B_CMD_ACK_ALARM, bytes([mask]))
         )
+
+    async def async_set_probe_calibration(self, probe: int, offset: float) -> None:
+        """Set a probe's calibration offset in °F (±12.6), added to its readings."""
+        if not 1 <= probe <= IDT_34C_B_PROBE_COUNT:
+            msg = f"Probe must be 1-{IDT_34C_B_PROBE_COUNT}, got {probe}"
+            raise ValueError(msg)
+        raw = round(offset * 10)
+        if abs(raw) > IDT_34C_B_CALIBRATION_MAX:
+            msg = (
+                f"Calibration must be within ±{IDT_34C_B_CALIBRATION_MAX / 10} °F, "
+                f"got {offset}"
+            )
+            raise ValueError(msg)
+        payload = bytearray(idt_34c_b_command(IDT_34C_B_CMD_SET_CALIBRATION))
+        payload[1] = 1 << (probe - 1)
+        payload[probe + 1] = raw & 0xFF
+        await self._async_idt_34c_b_write(bytes(payload))
 
     @property
     def pairing_required(self) -> bool:

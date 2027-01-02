@@ -482,6 +482,28 @@ async def test_idt_34c_b_stop_alarm_per_probe() -> None:
 
 
 @pytest.mark.asyncio
+async def test_idt_34c_b_calibration() -> None:
+    """Calibration is a signed °F x 10 byte per probe."""
+    parser, writes = _connected_parser()
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    # captured from a real unit: probe 1 +12.6 F, probe 2 -12.6 F
+    on_command(MagicMock(), bytearray.fromhex("0a0f7e8200000000"))
+    assert parser.settings.calibration == {1: 12.6, 2: -12.6, 3: 0.0, 4: 0.0}
+    await parser.async_set_probe_calibration(1, 12.6)
+    await parser.async_set_probe_calibration(2, -12.6)
+    await parser.async_set_probe_calibration(4, 0.9)
+    assert [w.hex() for w in writes] == [
+        "09017e00000000",
+        "09020082000000",
+        "09080000000900",
+    ]
+    with pytest.raises(ValueError, match="Calibration"):
+        await parser.async_set_probe_calibration(1, 12.7)
+    with pytest.raises(ValueError, match="Probe"):
+        await parser.async_set_probe_calibration(5, 0.0)
+
+
+@pytest.mark.asyncio
 async def test_idt_34c_b_pairing_required() -> None:
     """A refused login is reported; a pairing request then sends fd."""
     parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
@@ -563,6 +585,7 @@ async def test_idt_34c_b_session_queries_settings() -> None:
         "02020000000000",
         "02040000000000",
         "02080000000000",
+        "0a0f0000000000",
     } <= set(queries)
     assert parser.settings.display_unit is Units.TEMP_CELSIUS
     assert states[0] is True
