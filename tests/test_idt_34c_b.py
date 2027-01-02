@@ -504,6 +504,42 @@ async def test_idt_34c_b_calibration() -> None:
 
 
 @pytest.mark.asyncio
+async def test_idt_34c_b_logging() -> None:
+    """Logging follows ff03 bit 42 and is switched with the clock sync."""
+    parser, writes = _connected_parser()
+    calls: list[None] = []
+    parser.subscribe_settings(lambda: calls.append(None))
+    on_status = parser._idt_34c_b_on_status  # noqa: SLF001
+    on_status(MagicMock(), bytearray.fromhex("01010001400620"))  # captured, LOG on
+    assert parser.settings.logging is True
+    on_status(MagicMock(), bytearray.fromhex("01010001400620"))
+    assert len(calls) == 1
+    on_status(MagicMock(), bytearray.fromhex("01010001400220"))  # after time 0
+    assert parser.settings.logging is False
+    with patch("inkbird_ble.parser.time.time", return_value=0x6B379322):
+        await parser.async_set_logging(False)
+        await parser.async_set_logging(True)
+    assert [w.hex() for w in writes] == ["19000000000000", "192293376b0000"]
+
+
+@pytest.mark.asyncio
+async def test_idt_34c_b_login_keeps_the_clock() -> None:
+    """Logins leave the clock (and logging) alone unless logging was set."""
+    parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)
+    start_session = parser._async_idt_34c_b_start_session  # noqa: SLF001
+    replies = {0xFB: "fb29720427dbb7", 0xFC: "fc00"}
+    client, writes = _login_client(replies)
+    with patch("inkbird_ble.parser.asyncio.sleep", AsyncMock()):
+        await start_session(client)
+    assert 0x19 not in [w[0] for w in writes]
+    parser._idt_34c_b_logging = False  # noqa: SLF001
+    client, writes = _login_client(replies)
+    with patch("inkbird_ble.parser.asyncio.sleep", AsyncMock()):
+        await start_session(client)
+    assert "19000000000000" in [w.hex() for w in writes]
+
+
+@pytest.mark.asyncio
 async def test_idt_34c_b_pairing_required() -> None:
     """A refused login is reported; a pairing request then sends fd."""
     parser = INKBIRDBluetoothDeviceData(Model.IDT_34C_B)

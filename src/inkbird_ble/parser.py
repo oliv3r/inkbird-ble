@@ -227,6 +227,8 @@ IDT_34C_B_PROBE_COUNT = 4  # ff01 has 6 probe fields; 5 and 6 are unused
 IDT_34C_B_DATA_LENGTH = 13  # 6 probe fields (12 bytes) + 1 trailing status byte
 IDT_34C_B_COMMAND_UUID = UUID("0000ff02-0000-1000-8000-00805f9b34fb")  # commands
 IDT_34C_B_COMMAND_LENGTH = 7  # opcode + arguments (padded to this)
+IDT_34C_B_STATUS_UUID = UUID("0000ff03-0000-1000-8000-00805f9b34fb")
+IDT_34C_B_STATUS_LOGGING_BIT = 42
 IDT_34C_B_CMD_SET_ALARM = 0x01
 IDT_34C_B_CMD_GET_ALARM = 0x02
 IDT_34C_B_CMD_SET_UNIT = 0x03
@@ -238,6 +240,7 @@ IDT_34C_B_CMD_GET_CALIBRATION = 0x0A
 IDT_34C_B_CMD_SET_SOUND = 0x0B
 IDT_34C_B_CMD_GET_SOUND = 0x0C
 IDT_34C_B_CMD_STOP_ALARM = 0x0D
+IDT_34C_B_CMD_TIME_SYNC = 0x19
 IDT_34C_B_CMD_ACK_ALARM = 0x29
 IDT_34C_B_CMD_CHALLENGE = 0xFB
 IDT_34C_B_CMD_VERIFY = 0xFC
@@ -286,6 +289,7 @@ class IDT34cBSettings:
     backlight_brightness: int | None = None
     alarms: dict[int, IDT34cBProbeAlarm] = field(default_factory=dict)
     calibration: dict[int, float] = field(default_factory=dict)
+    logging: bool | None = None
 
     def parse(self, data: bytes) -> bool:
         """Update from an ff02 report; return True if it was a settings report."""
@@ -351,6 +355,14 @@ def idt_34c_b_command(opcode: int, payload: bytes = b"") -> bytes:
 
 def _ms_now(now_ms: int | None) -> int:
     return int(time.time() * 1000) if now_ms is None else now_ms
+
+
+def idt_34c_b_time_sync(now_ms: int | None = None) -> bytes:
+    """Build the clock sync command: unix seconds LE32 + milliseconds LE16."""
+    now = _ms_now(now_ms)
+    return bytes([IDT_34C_B_CMD_TIME_SYNC]) + struct.pack(
+        "<IH", now // 1000, now % 1000
+    )
 
 
 def idt_34c_b_verify_code(challenge: bytes, now_ms: int | None = None) -> bytes:
@@ -801,6 +813,7 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         self._notify_task: asyncio.Task[None] | None = None
         self._idt_34c_b_client: BleakClientWithServiceCache | None = None
         self._idt_34c_b_pending: dict[int, asyncio.Future[bytes]] = {}
+        self._idt_34c_b_logging: bool | None = None
         self._idt_34c_b_pair_requested = False
         self._idt_34c_b_pairing_required = False
         self._idt_34c_b_settings = IDT34cBSettings()
@@ -926,6 +939,13 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         self._idt_34c_b_pairing_required = False
         self._idt_34c_b_client = client
         self._async_idt_34c_b_settings_changed()
+        with contextlib.suppress(BleakError):
+            await client.start_notify(IDT_34C_B_STATUS_UUID, self._idt_34c_b_on_status)
+        if self._idt_34c_b_logging is not None:
+            with contextlib.suppress(BleakError, INKBIRDNotConnectedError):
+                await self._async_idt_34c_b_write(
+                    idt_34c_b_time_sync(None if self._idt_34c_b_logging else 0)
+                )
         await self._async_idt_34c_b_query_settings()
 
     def _idt_34c_b_end_session(self, client: BleakClientWithServiceCache) -> None:
@@ -1011,6 +1031,14 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
                 return await future
         finally:
             self._idt_34c_b_pending.pop(reply, None)
+
+    def _idt_34c_b_on_status(self, _: BleakGATTCharacteristic, data: bytearray) -> None:
+        """Handle an ff03 status notification (little-endian bit field)."""
+        status = int.from_bytes(data, "little")
+        logging = bool((status >> IDT_34C_B_STATUS_LOGGING_BIT) & 1)
+        if self._idt_34c_b_settings.logging is not logging:
+            self._idt_34c_b_settings.logging = logging
+            self._async_idt_34c_b_settings_changed()
 
     def _idt_34c_b_on_command(
         self, _: BleakGATTCharacteristic, data: bytearray
@@ -1179,6 +1207,16 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         payload[1] = 1 << (probe - 1)
         payload[probe + 1] = raw & 0xFF
         await self._async_idt_34c_b_write(bytes(payload))
+
+    async def async_set_logging(self, enabled: bool) -> None:
+        """Turn on-device temperature logging (the LOG icon) on or off.
+
+        The unit logs while its clock is set, so
+        this sets or clears the clock. Logins leave the clock alone unless
+        this was called, after which the choice is kept for later logins.
+        """
+        self._idt_34c_b_logging = enabled
+        await self._async_idt_34c_b_write(idt_34c_b_time_sync(None if enabled else 0))
 
     @property
     def pairing_required(self) -> bool:
