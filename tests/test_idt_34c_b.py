@@ -14,6 +14,7 @@ from habluetooth import BluetoothServiceInfoBleak
 
 from inkbird_ble import (
     IDT34cBProbeAlarm,
+    IDT34cBProbeTimer,
     INKBIRDBluetoothDeviceData,
     INKBIRDNotConnectedError,
     Model,
@@ -501,6 +502,34 @@ async def test_idt_34c_b_calibration() -> None:
         await parser.async_set_probe_calibration(1, 12.7)
     with pytest.raises(ValueError, match="Probe"):
         await parser.async_set_probe_calibration(5, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_idt_34c_b_timers() -> None:
+    """Timers are 25 <bit (+0x80 count up)> <start LE32> <end LE32>, 27 cancels."""
+    parser, writes = _connected_parser()
+    on_command = parser._idt_34c_b_on_command  # noqa: SLF001
+    # captured from a real unit: a 2 minute countdown on probe 1 ...
+    on_command(MagicMock(), bytearray.fromhex("26012293376b9a93376b"))
+    # ... and a count-up timer on probe 2
+    on_command(MagicMock(), bytearray.fromhex("26822c93376b3ca1376b"))
+    assert parser.settings.timers == {
+        1: IDT34cBProbeTimer(0x6B379322, 0x6B37939A),
+        2: IDT34cBProbeTimer(0x6B37932C, 0x6B37A13C, count_up=True),
+    }
+    on_command(MagicMock(), bytearray.fromhex("280100"))
+    assert parser.settings.timers[1] is None
+    with patch("inkbird_ble.parser.time.time", return_value=0x6B379322):
+        await parser.async_start_probe_timer(1, 120)
+        await parser.async_start_probe_timer(2, 3600, count_up=True)
+    await parser.async_cancel_probe_timer(2)
+    assert [w.hex() for w in writes] == [
+        "25012293376b9a93376b",
+        "25822293376b32a1376b",
+        "270200",
+    ]
+    with pytest.raises(ValueError, match="Probe"):
+        await parser.async_start_probe_timer(5, 60)
 
 
 @pytest.mark.asyncio

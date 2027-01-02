@@ -241,6 +241,10 @@ IDT_34C_B_CMD_SET_SOUND = 0x0B
 IDT_34C_B_CMD_GET_SOUND = 0x0C
 IDT_34C_B_CMD_STOP_ALARM = 0x0D
 IDT_34C_B_CMD_TIME_SYNC = 0x19
+IDT_34C_B_CMD_SET_TIMER = 0x25
+IDT_34C_B_CMD_GET_TIMER = 0x26
+IDT_34C_B_CMD_CANCEL_TIMER = 0x27
+IDT_34C_B_CMD_TIMER_CANCELLED = 0x28
 IDT_34C_B_CMD_ACK_ALARM = 0x29
 IDT_34C_B_CMD_CHALLENGE = 0xFB
 IDT_34C_B_CMD_VERIFY = 0xFC
@@ -256,6 +260,8 @@ IDT_34C_B_ALARM_HIGH = 0x10
 IDT_34C_B_ALARM_REPORT = struct.Struct("<BBBhh")  # opcode, bit, mode, high, low
 IDT_34C_B_ALL_PROBES = 0x3F
 IDT_34C_B_CALIBRATION_MAX = 126  # °F x 10
+IDT_34C_B_TIMER_COUNT_UP = 0x80
+IDT_34C_B_TIMER_REPORT = struct.Struct("<BBII")  # opcode, bit, start, end
 IDT_34C_B_VERIFY_POLY = 0xD5
 IDT_34C_B_VERIFY_INIT = 0x00
 IDT_34C_B_CHALLENGE_POLY = 0x9B
@@ -281,6 +287,19 @@ class IDT34cBProbeAlarm:
 
 
 @dataclass
+class IDT34cBProbeTimer:
+    """A probe timer running on the unit, as unix timestamps.
+
+    A countdown ends at ``end``; a count-up timer counts from ``start``. The
+    display only shows a timer icon for the probe.
+    """
+
+    start: int
+    end: int
+    count_up: bool = False
+
+
+@dataclass
 class IDT34cBSettings:
     """Settings an IDT-34c-B reports on its ff02 command channel."""
 
@@ -289,6 +308,7 @@ class IDT34cBSettings:
     backlight_brightness: int | None = None
     alarms: dict[int, IDT34cBProbeAlarm] = field(default_factory=dict)
     calibration: dict[int, float] = field(default_factory=dict)
+    timers: dict[int, IDT34cBProbeTimer | None] = field(default_factory=dict)
     logging: bool | None = None
 
     def parse(self, data: bytes) -> bool:
@@ -327,8 +347,31 @@ class IDT34cBSettings:
             )
         elif opcode in (IDT_34C_B_CMD_SET_CALIBRATION, IDT_34C_B_CMD_GET_CALIBRATION):
             self._parse_calibration(data)
+        elif opcode in (
+            IDT_34C_B_CMD_SET_TIMER,
+            IDT_34C_B_CMD_GET_TIMER,
+            IDT_34C_B_CMD_TIMER_CANCELLED,
+        ):
+            return self._parse_timer(data)
         else:
             return False
+        return True
+
+    def _parse_timer(self, data: bytes) -> bool:
+        """Parse ``25``/``26 <bit> <start> <end>`` and ``28 <bit> 00`` (cancelled)."""
+        opcode, value = data[0], data[1]
+        probe = (value & ~IDT_34C_B_TIMER_COUNT_UP).bit_length()
+        if probe == 0:
+            return False
+        if opcode == IDT_34C_B_CMD_TIMER_CANCELLED:
+            self.timers[probe] = None
+            return True
+        if len(data) < IDT_34C_B_TIMER_REPORT.size:
+            return False
+        _, _, start, end = IDT_34C_B_TIMER_REPORT.unpack_from(data)
+        self.timers[probe] = IDT34cBProbeTimer(
+            start, end, count_up=bool(value & IDT_34C_B_TIMER_COUNT_UP)
+        )
         return True
 
     def _parse_calibration(self, data: bytes) -> None:
@@ -1207,6 +1250,34 @@ class INKBIRDBluetoothDeviceData(BluetoothData):
         payload[1] = 1 << (probe - 1)
         payload[probe + 1] = raw & 0xFF
         await self._async_idt_34c_b_write(bytes(payload))
+
+    async def async_start_probe_timer(
+        self, probe: int, duration: float, *, count_up: bool = False
+    ) -> None:
+        """Start a countdown of ``duration`` seconds (or a count-up timer).
+
+        Timers only run while the unit's clock is set, see async_set_logging.
+        """
+        if not 1 <= probe <= IDT_34C_B_PROBE_COUNT:
+            msg = f"Probe must be 1-{IDT_34C_B_PROBE_COUNT}, got {probe}"
+            raise ValueError(msg)
+        start = int(time.time())
+        end = start + round(duration)
+        bit = 1 << (probe - 1)
+        if count_up:
+            bit |= IDT_34C_B_TIMER_COUNT_UP
+        await self._async_idt_34c_b_write(
+            struct.pack("<BBII", IDT_34C_B_CMD_SET_TIMER, bit, start, end)
+        )
+
+    async def async_cancel_probe_timer(self, probe: int) -> None:
+        """Cancel a probe's timer."""
+        if not 1 <= probe <= IDT_34C_B_PROBE_COUNT:
+            msg = f"Probe must be 1-{IDT_34C_B_PROBE_COUNT}, got {probe}"
+            raise ValueError(msg)
+        await self._async_idt_34c_b_write(
+            bytes([IDT_34C_B_CMD_CANCEL_TIMER, 1 << (probe - 1), 0])
+        )
 
     async def async_set_logging(self, enabled: bool) -> None:
         """Turn on-device temperature logging (the LOG icon) on or off.

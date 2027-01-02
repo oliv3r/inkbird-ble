@@ -58,6 +58,9 @@ must supply it (notify-only devices).
   - probe high/low alarms in °F: `async_set_probe_alarm()`
   - silencing alarms, all or per probe: `async_stop_alarm()`
   - probe calibration offsets in °F (±12.6): `async_set_probe_calibration()`
+  - probe timers (countdown or count up, kept on the unit; they need the
+    clock, i.e. logging on):
+    `async_start_probe_timer()`, `async_cancel_probe_timer()`
   - on-device logging (the LOG icon), by setting or clearing the unit's
     clock: `async_set_logging()`; logins leave the clock alone
 

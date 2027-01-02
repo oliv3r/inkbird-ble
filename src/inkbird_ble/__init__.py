@@ -14,6 +14,7 @@ from sensor_state_data import (
 
 from .parser import (
     IDT34cBProbeAlarm,
+    IDT34cBProbeTimer,
     IDT34cBSettings,
     INKBIRDBluetoothDeviceData,
     INKBIRDNotConnectedError,
@@ -26,6 +27,7 @@ __all__ = [
     "DeviceClass",
     "DeviceKey",
     "IDT34cBProbeAlarm",
+    "IDT34cBProbeTimer",
     "IDT34cBSettings",
     "INKBIRDBluetoothDeviceData",
     "INKBIRDNotConnectedError",
